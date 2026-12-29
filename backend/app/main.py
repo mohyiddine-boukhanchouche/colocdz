@@ -8,6 +8,7 @@ from app.api.routes.currencies import router as currencies_router
 from app.api.routes.expenses import router as expenses_router
 from app.api.routes.groups import router as groups_router
 from app.api.routes.health import router as health_router
+from app.api.routes.settlements import router as settlements_router
 from app.api.routes.users import router as users_router
 from app.core.config import get_settings
 
@@ -45,6 +46,7 @@ def create_app() -> FastAPI:
     app.include_router(users_router)
     app.include_router(groups_router)
     app.include_router(expenses_router)
+    app.include_router(settlements_router)
     app.include_router(currencies_router)
     return app
 

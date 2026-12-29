@@ -2,11 +2,11 @@ from datetime import UTC, datetime
 
 from sqlalchemy.orm import Session
 
-from app.domain import ExpenseRecord, SettlementRecord, compute_balances
 from app.domain.money import ZERO
 from app.models import Group, GroupMember
 from app.repositories import group_repository, user_repository
 from app.schemas.group import GroupCreate, GroupDetail, GroupMemberRead, GroupRead
+from app.services import balance_service
 
 PENDING = "PENDING"
 
@@ -150,27 +150,7 @@ def remove_member(db: Session, group_id: int, target_user_id: int, actor_user_id
         db.rollback()
         raise MemberRemovalConflictError("Cannot remove the group owner")
 
-    expenses = group_repository.list_expenses_with_shares(db, group_id)
-    settlements = group_repository.list_settlements(db, group_id)
-    balances = compute_balances(
-        [
-            ExpenseRecord(
-                paid_by=expense.paid_by,
-                amount_dzd=expense.amount_dzd,
-                shares={share.user_id: share.share_dzd for share in expense.shares},
-            )
-            for expense in expenses
-        ],
-        [
-            SettlementRecord(
-                from_user_id=settlement.from_user_id,
-                to_user_id=settlement.to_user_id,
-                amount=settlement.amount,
-                status=settlement.status,
-            )
-            for settlement in settlements
-        ],
-    )
+    balances, settlements = balance_service.load_group_balances(db, group_id)
 
     if balances.get(target_user_id, ZERO) != ZERO:
         db.rollback()
