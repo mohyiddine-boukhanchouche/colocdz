@@ -1,14 +1,35 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
+from app.api.routes.auth import router as auth_router
 from app.api.routes.health import router as health_router
+from app.api.routes.users import router as users_router
 from app.core.config import get_settings
+
+
+def _safe_validation_errors(errors: list[dict]) -> list[dict]:
+    return [
+        {key: value for key, value in error.items() if key not in {"input", "ctx"}}
+        for error in errors
+    ]
 
 
 def create_app() -> FastAPI:
     settings = get_settings()
 
     app = FastAPI(title="ColocDZ API", version="0.1.0")
+
+    @app.exception_handler(RequestValidationError)
+    async def request_validation_exception_handler(
+        request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=422,
+            content={"detail": _safe_validation_errors(list(exc.errors()))},
+        )
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins_list,
@@ -17,6 +38,8 @@ def create_app() -> FastAPI:
         allow_headers=["Authorization", "Content-Type"],
     )
     app.include_router(health_router)
+    app.include_router(auth_router)
+    app.include_router(users_router)
     return app
 
 

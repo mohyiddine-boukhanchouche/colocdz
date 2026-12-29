@@ -4,14 +4,14 @@ from alembic import context
 from sqlalchemy import create_engine, pool
 
 from app.core.config import get_settings
+from app.models import Base
 
 config = context.config
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-# Table metadata will be attached here once ORM models exist (Phase 2).
-target_metadata = None
+target_metadata = Base.metadata
 
 
 def _database_url() -> str:
