@@ -129,3 +129,58 @@ en chaînes. Le domaine n'est appelé par aucune route à ce stade : ce sont des
    il fait `rollback` et rien n'est écrit. Le repository ne fait que construire la requête
    et `flush()` pour obtenir les ids, ce qui garde les règles et la transaction testables
    au bon niveau.
+
+## Phase 3 — Groupes et membres
+
+### Fichiers créés / modifiés
+
+- `backend/app/models/group.py`, `backend/app/models/expense.py` : relations SQLAlchemy
+  (`Group.members`, `GroupMember.user`, `Expense.shares`) utilisées avec `selectinload`.
+- `backend/app/schemas/group.py` : `GroupCreate`, `GroupRead`, `GroupDetail`,
+  `GroupMemberRead`, `AddMemberRequest`.
+- `backend/app/repositories/group_repository.py` : requêtes groupes et membres, verrou
+  `SELECT ... FOR UPDATE` (`get_for_update`), chargement des dépenses avec leurs parts et
+  des règlements du groupe.
+- `backend/app/services/group_service.py` : création/liste/détail des groupes, ajout et
+  retrait des membres, exceptions métier, `is_active_member` comme unique vérification
+  d'adhésion active, `require_active_member` / `require_group_owner`, contrôle du solde via
+  `app.domain.compute_balances` et contrôle des règlements `PENDING`.
+- `backend/app/api/routes/groups.py` et `backend/app/main.py` : `POST /groups`,
+  `GET /groups`, `GET /groups/{id}`, `POST /groups/{id}/members`,
+  `DELETE /groups/{id}/members/{user_id}` ; statuts 201/200/204/401/403/404/409/422.
+- `backend/app/tests/test_groups.py` : création, liste filtrée par adhésion active, détail
+  avec membres, autorisations owner/membre/externe, 404 groupe inexistant, ajout deux fois
+  409, réactivation d'un ancien membre, retrait du propriétaire 409, solde non nul 409
+  (dépense et part insérées directement en base), règlement `PENDING` 409, solde ramené à
+  zéro par un règlement `COMPLETED`, authentification 401.
+
+### Chemin d'une requête
+
+`DELETE /groups/{id}/members/{user_id}` (frontend pas encore branché en Phase 3 ; appel
+testé via `TestClient`) → `app/api/routes/groups.py` (`remove_member`) →
+`app/services/group_service.py` (`remove_member`) →
+`app/repositories/group_repository.py` (`get_for_update` : `SELECT ... FOR UPDATE` sur
+`groups`, puis `list_expenses_with_shares` et `list_settlements`) → SQLAlchemy/PostgreSQL
+→ `app.domain.compute_balances` vérifie le solde de la cible et le service vérifie
+l'absence de règlement `PENDING` → `membership.left_at = now` → `db.commit()` →
+réponse `204`. Une erreur d'autorisation ou de conflit fait `db.rollback()` avant de
+renvoyer 403/404/409.
+
+### Questions d'examen probables
+
+1. **Pourquoi n'y a-t-il qu'une seule fonction `is_active_member` ?**
+   Toutes les routes et règles qui doivent savoir si un utilisateur appartient encore au
+   groupe passent par `group_repository.get_active_member` via `is_active_member`, qui
+   exige `left_at IS NULL`. Cela évite qu'une route oublie le filtre `left_at` et laisse
+   un ancien membre accéder au groupe ou être retiré/ajouté deux fois.
+2. **Pourquoi verrouiller la ligne `groups` avant de retirer un membre ?**
+   Sans verrou, deux requêtes concurrentes peuvent lire les mêmes soldes puis écrire en
+   même temps (par exemple retirer un membre pendant qu'une dépense est créée). Le
+   `SELECT ... FOR UPDATE` sur le groupe sérialise ces opérations ; on lit ensuite les
+   dépenses et règlements, on décide, on écrit et on fait un seul `commit`.
+3. **Comment la règle « le solde doit être 0 » est-elle vérifiée ?**
+   Le service charge les dépenses (avec leurs parts `share_dzd`) et les règlements du
+   groupe, construit des `ExpenseRecord` / `SettlementRecord` et appelle
+   `compute_balances` du domaine pur. Les règlements `PENDING` et `CANCELLED` sont ignorés
+   par le domaine ; un solde cible différent de `0.00`, ou la présence d'un règlement
+   `PENDING` impliquant ce membre, renvoie 409 sans modifier `left_at`.
