@@ -21,9 +21,9 @@ Les règles de travail de l'agent : [`AGENTS.md`](AGENTS.md).
 docker compose up -d --wait db
 ```
 
-PostgreSQL est exposé sur `localhost:5433` (le port 5432 est souvent déjà pris par un
-PostgreSQL local). Le healthcheck crée la base de test `colocdz_test` si elle n'existe pas ;
-la base `colocdz` est créée par l'image.
+PostgreSQL est exposé sur `127.0.0.1:5433` uniquement (le port 5432 est souvent déjà pris
+par un PostgreSQL local). Le healthcheck crée les bases `colocdz` et `colocdz_test` si elles
+n'existent pas.
 
 ### 2. Backend
 
