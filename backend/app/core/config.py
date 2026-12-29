@@ -1,6 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -24,9 +25,20 @@ class Settings(BaseSettings):
     fx_providers: str = ""
     fx_timeout_seconds: float = 5
 
+    @field_validator("cors_origins")
+    @classmethod
+    def validate_cors_origins(cls, value: str) -> str:
+        """Reject an empty list or the wildcard: only explicit origins are allowed."""
+        origins = [origin.strip() for origin in value.split(",") if origin.strip()]
+        if not origins:
+            raise ValueError("CORS_ORIGINS must contain at least one explicit origin")
+        if "*" in origins:
+            raise ValueError("CORS_ORIGINS must list explicit origins, not '*'")
+        return ",".join(origins)
+
     @property
     def cors_origins_list(self) -> list[str]:
-        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+        return self.cors_origins.split(",")
 
 
 @lru_cache
