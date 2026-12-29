@@ -153,9 +153,7 @@ def suggested_by_pair(client: TestClient, group_id: int, headers: dict[str, str]
     return response.json()
 
 
-def test_t3_balances_and_suggestions_through_api(
-    client: TestClient, db_session: Session
-) -> None:
+def test_t3_balances_and_suggestions_through_api(client: TestClient, db_session: Session) -> None:
     user_ids, headers, group_id = setup_group(client)
     create_t3_expenses(client, group_id, user_ids, headers[0])
 
@@ -215,9 +213,7 @@ def test_over_limit_settlement_returns_409(client: TestClient, db_session: Sessi
     user_ids, headers, group_id = setup_group(client)
     create_t3_expenses(client, group_id, user_ids, headers[0])
 
-    response = post_settlement(
-        client, group_id, user_ids[2], user_ids[0], "2333.34", headers[2]
-    )
+    response = post_settlement(client, group_id, user_ids[2], user_ids[0], "2333.34", headers[2])
 
     assert response.status_code == 409
     assert db_session.scalar(select(func.count()).select_from(Settlement)) == 0
@@ -257,9 +253,7 @@ def test_only_the_receiver_confirms_and_other_members_cannot_cancel(
     sender_confirm = client.post(f"/settlements/{settlement_id}/confirm", headers=headers[2])
     assert sender_confirm.status_code == 403
 
-    other_member_confirm = client.post(
-        f"/settlements/{settlement_id}/confirm", headers=headers[1]
-    )
+    other_member_confirm = client.post(f"/settlements/{settlement_id}/confirm", headers=headers[1])
     assert other_member_confirm.status_code == 403
 
     other_member_cancel = client.post(f"/settlements/{settlement_id}/cancel", headers=headers[1])
@@ -351,9 +345,7 @@ def test_outsider_gets_403_on_every_settlement_and_balance_route(
         client.get(f"/groups/{group_id}/balances", headers=outsider_headers),
         client.get(f"/groups/{group_id}/settlements/suggested", headers=outsider_headers),
         client.get(f"/groups/{group_id}/settlements", headers=outsider_headers),
-        post_settlement(
-            client, group_id, user_ids[2], user_ids[0], "1.00", outsider_headers
-        ),
+        post_settlement(client, group_id, user_ids[2], user_ids[0], "1.00", outsider_headers),
         client.post(f"/settlements/{settlement_id}/confirm", headers=outsider_headers),
         client.post(f"/settlements/{settlement_id}/cancel", headers=outsider_headers),
     ]
@@ -381,9 +373,7 @@ def test_former_member_gets_403_on_every_settlement_and_balance_route(
         client.get(f"/groups/{group_id}/balances", headers=headers[1]),
         client.get(f"/groups/{group_id}/settlements/suggested", headers=headers[1]),
         client.get(f"/groups/{group_id}/settlements", headers=headers[1]),
-        post_settlement(
-            client, group_id, former_id, user_ids[0], "1.00", headers[1]
-        ),
+        post_settlement(client, group_id, former_id, user_ids[0], "1.00", headers[1]),
         client.post(f"/settlements/{settlement_id}/confirm", headers=headers[1]),
         client.post(f"/settlements/{settlement_id}/cancel", headers=headers[1]),
     ]
@@ -475,10 +465,7 @@ def test_missing_group_or_settlement_returns_404(client: TestClient) -> None:
     user_ids, headers, _ = setup_group(client, member_count=2)
 
     assert client.get("/groups/999999/balances", headers=headers[0]).status_code == 404
-    assert (
-        client.get("/groups/999999/settlements/suggested", headers=headers[0]).status_code
-        == 404
-    )
+    assert client.get("/groups/999999/settlements/suggested", headers=headers[0]).status_code == 404
     assert client.get("/groups/999999/settlements", headers=headers[0]).status_code == 404
     assert (
         post_settlement(client, 999999, user_ids[1], user_ids[0], "1.00", headers[0]).status_code
@@ -493,12 +480,8 @@ def test_from_or_to_must_be_an_active_member(client: TestClient) -> None:
     outsider_id, _ = register_and_login(client, "outsider", "outsider@example.com")
     create_t3_expenses(client, group_id, user_ids, headers[0])
 
-    from_outside = post_settlement(
-        client, group_id, outsider_id, user_ids[0], "1.00", headers[0]
-    )
-    to_outside = post_settlement(
-        client, group_id, user_ids[0], outsider_id, "1.00", headers[0]
-    )
+    from_outside = post_settlement(client, group_id, outsider_id, user_ids[0], "1.00", headers[0])
+    to_outside = post_settlement(client, group_id, user_ids[0], outsider_id, "1.00", headers[0])
 
     assert from_outside.status_code == 422
     assert to_outside.status_code == 422
@@ -558,9 +541,7 @@ def test_concurrent_settlement_creation_waits_for_group_lock_then_returns_409(
         started.set()
         try:
             response_holder.append(
-                post_settlement(
-                    client, group_id, user_ids[2], user_ids[0], "1000.00", headers[2]
-                )
+                post_settlement(client, group_id, user_ids[2], user_ids[0], "1000.00", headers[2])
             )
         except BaseException as exc:  # pragma: no cover - surfaced by assertion below
             error_holder.append(exc)
@@ -579,9 +560,7 @@ def test_concurrent_settlement_creation_waits_for_group_lock_then_returns_409(
                     "the group row lock"
                 )
             with test_engine.connect() as connection:
-                waiting = connection.scalar(
-                    text("SELECT count(*) FROM pg_locks WHERE NOT granted")
-                )
+                waiting = connection.scalar(text("SELECT count(*) FROM pg_locks WHERE NOT granted"))
             if waiting:
                 observed_wait = True
                 break

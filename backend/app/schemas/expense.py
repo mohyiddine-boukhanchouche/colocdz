@@ -1,33 +1,11 @@
 from datetime import date, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.core.dates import today_algiers
-from app.domain.money import MAX_ORIGINAL_AMOUNT, validate_amount
-from app.schemas.common import Id
-
-
-def _parse_money_value(value: object, *, name: str) -> Decimal:
-    if isinstance(value, bool) or isinstance(value, (int, float)):
-        raise ValueError(f"{name} must be a decimal string")
-    if isinstance(value, Decimal):
-        amount = value
-    elif isinstance(value, str):
-        try:
-            amount = Decimal(value)
-        except InvalidOperation as exc:
-            raise ValueError(f"{name} must be a valid decimal") from exc
-    else:
-        raise ValueError(f"{name} must be a decimal string")
-    try:
-        validate_amount(amount, name=name)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(str(exc)) from exc
-    if amount > MAX_ORIGINAL_AMOUNT:
-        raise ValueError(f"{name} must not exceed 9999999999.99")
-    return amount
+from app.schemas.common import Id, parse_money_string
 
 
 class ExpenseParticipantInput(BaseModel):
@@ -39,7 +17,7 @@ class ExpenseParticipantInput(BaseModel):
     def parse_amount(cls, value: object) -> Decimal | None:
         if value is None:
             return None
-        return _parse_money_value(value, name="participant amount")
+        return parse_money_string(value, name="participant amount")
 
 
 class ExpenseCreate(BaseModel):
@@ -62,7 +40,7 @@ class ExpenseCreate(BaseModel):
     @field_validator("amount", mode="before")
     @classmethod
     def parse_amount(cls, value: object) -> Decimal:
-        return _parse_money_value(value, name="amount")
+        return parse_money_string(value, name="amount")
 
     @field_validator("expense_date")
     @classmethod
