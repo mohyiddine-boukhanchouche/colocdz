@@ -1,15 +1,17 @@
 from dataclasses import dataclass
 from datetime import date
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, DecimalException
 
 from sqlalchemy.orm import Session
 
 from app.clients.frankfurter import FetchedRate, FrankfurterClient, FrankfurterError
+from app.core.dates import today_algiers
 from app.repositories import rate_repository
 from app.schemas.currency import CurrencyRateRead
 
 SUPPORTED_CURRENCIES = frozenset({"DZD", "EUR", "USD"})
 RATE_QUANTUM = Decimal("0.00000001")
+MAX_RATE = Decimal("9999999999.99999999")
 
 
 class ExchangeRateUnavailableError(Exception):
@@ -17,6 +19,10 @@ class ExchangeRateUnavailableError(Exception):
 
 
 class UnsupportedCurrencyError(Exception):
+    pass
+
+
+class FutureRateDateError(Exception):
     pass
 
 
@@ -32,8 +38,11 @@ class RateQuote:
 def quantize_rate(rate: Decimal) -> Decimal:
     if not isinstance(rate, Decimal) or not rate.is_finite() or rate <= 0:
         raise ExchangeRateUnavailableError
-    quantized = rate.quantize(RATE_QUANTUM, rounding=ROUND_HALF_UP)
-    if quantized <= 0:
+    try:
+        quantized = rate.quantize(RATE_QUANTUM, rounding=ROUND_HALF_UP)
+    except DecimalException as exc:
+        raise ExchangeRateUnavailableError from exc
+    if quantized <= 0 or quantized > MAX_RATE:
         raise ExchangeRateUnavailableError
     return quantized
 
@@ -112,6 +121,8 @@ def get_rate_for_api(
     base = base_currency.strip().upper()
     if base not in SUPPORTED_CURRENCIES:
         raise UnsupportedCurrencyError
+    if rate_date > today_algiers():
+        raise FutureRateDateError
     try:
         quote = get_rate(db, base, rate_date, client)
         db.commit()

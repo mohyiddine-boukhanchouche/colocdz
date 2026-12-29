@@ -2,6 +2,7 @@ from sqlalchemy.orm import Session
 
 from app.clients.frankfurter import FrankfurterClient
 from app.domain import allocate, convert, split_equal
+from app.domain.money import MAX_DZD_AMOUNT
 from app.models import Expense, ExpenseShare
 from app.repositories import expense_repository, group_repository
 from app.schemas.expense import ExpenseCreate, ExpenseRead, ExpenseShareRead
@@ -72,22 +73,24 @@ def create_expense(
     if group is None:
         db.rollback()
         raise group_service.GroupNotFoundError
-    if not group_service.is_active_member(db, group_id, actor_user_id):
+    active_user_ids = set(group_repository.list_active_member_user_ids(db, group_id))
+    if actor_user_id not in active_user_ids:
         db.rollback()
         raise group_service.GroupAccessDeniedError
-    if not group_service.is_active_member(db, group_id, payload.paid_by):
+    if payload.paid_by not in active_user_ids:
         db.rollback()
         raise ExpenseValidationError("payer must be an active member of the group")
     participant_ids = [participant.user_id for participant in payload.participants]
-    if any(
-        not group_service.is_active_member(db, group_id, user_id) for user_id in participant_ids
-    ):
+    if any(user_id not in active_user_ids for user_id in participant_ids):
         db.rollback()
         raise ExpenseValidationError("all participants must be active members of the group")
 
     # 4. Compute shares in DZD using the quantized stored rate, then write once.
     rate = quote.rate
     amount_dzd = convert(payload.amount, rate)
+    if amount_dzd > MAX_DZD_AMOUNT:
+        db.rollback()
+        raise ExpenseValidationError("converted amount exceeds the maximum allowed")
     if payload.split_type == "equal":
         share_original = split_equal(payload.amount, participant_ids)
         share_dzd = split_equal(amount_dzd, participant_ids)

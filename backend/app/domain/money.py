@@ -2,6 +2,8 @@ from decimal import Decimal
 
 CENT = Decimal("0.01")
 ZERO = Decimal("0.00")
+MAX_ORIGINAL_AMOUNT = Decimal("9999999999.99")
+MAX_DZD_AMOUNT = Decimal("9999999999999999.99")
 
 
 def validate_money(value: Decimal, *, name: str = "amount") -> None:

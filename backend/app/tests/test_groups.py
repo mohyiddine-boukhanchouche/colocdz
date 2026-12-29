@@ -450,6 +450,23 @@ def test_remove_non_member_returns_404(client: TestClient) -> None:
     assert response.status_code == 404
 
 
+@pytest.mark.parametrize("bad_id", [0, -1, 2147483648])
+def test_group_and_member_path_ids_out_of_range_return_422(client: TestClient, bad_id: int) -> None:
+    _, headers = register_and_login(client, "owner", "owner@example.com")
+    group = create_group(client, headers)
+    group_id = group["id"]
+
+    responses = [
+        client.get(f"/groups/{bad_id}", headers=headers),
+        add_member(client, bad_id, "member@example.com", headers),
+        client.delete(f"/groups/{bad_id}/members/{group_id}", headers=headers),
+        client.delete(f"/groups/{group_id}/members/{bad_id}", headers=headers),
+    ]
+
+    for response in responses:
+        assert response.status_code == 422
+
+
 @pytest.mark.parametrize(
     ("method", "path", "json_body"),
     [

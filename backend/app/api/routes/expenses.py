@@ -7,6 +7,7 @@ from app.api.deps import get_current_user, get_frankfurter_client
 from app.clients.frankfurter import FrankfurterClient
 from app.core.database import get_db
 from app.models import User
+from app.schemas.common import Id
 from app.schemas.expense import ExpenseCreate, ExpenseRead
 from app.services import currency_service, expense_service, group_service
 
@@ -19,7 +20,7 @@ router = APIRouter(tags=["expenses"])
     status_code=status.HTTP_201_CREATED,
 )
 def create_expense(
-    group_id: int,
+    group_id: Id,
     payload: ExpenseCreate,
     current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
@@ -51,7 +52,7 @@ def create_expense(
 
 @router.get("/groups/{group_id}/expenses", response_model=list[ExpenseRead])
 def list_expenses(
-    group_id: int,
+    group_id: Id,
     current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> list[ExpenseRead]:
@@ -71,7 +72,7 @@ def list_expenses(
 
 @router.get("/expenses/{expense_id}", response_model=ExpenseRead)
 def get_expense(
-    expense_id: int,
+    expense_id: Id,
     current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> ExpenseRead:
@@ -91,7 +92,7 @@ def get_expense(
 
 @router.delete("/expenses/{expense_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_expense(
-    expense_id: int,
+    expense_id: Id,
     current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> Response:

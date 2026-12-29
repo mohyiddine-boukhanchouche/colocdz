@@ -7,9 +7,9 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user, get_frankfurter_client
 from app.clients.frankfurter import FrankfurterClient
 from app.core.database import get_db
+from app.core.dates import today_algiers
 from app.models import User
 from app.schemas.currency import CurrencyRateRead
-from app.schemas.expense import today_algiers
 from app.services import currency_service
 
 router = APIRouter(prefix="/currencies", tags=["currencies"])
@@ -30,6 +30,11 @@ def get_currency_rate(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Unsupported currency",
+        ) from None
+    except currency_service.FutureRateDateError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="date must not be in the future",
         ) from None
     except currency_service.ExchangeRateUnavailableError:
         raise HTTPException(

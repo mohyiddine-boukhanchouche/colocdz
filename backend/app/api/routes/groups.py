@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user
 from app.core.database import get_db
 from app.models import User
+from app.schemas.common import Id
 from app.schemas.group import AddMemberRequest, GroupCreate, GroupDetail, GroupMemberRead, GroupRead
 from app.services import group_service
 
@@ -31,7 +32,7 @@ def list_groups(
 
 @router.get("/{group_id}", response_model=GroupDetail)
 def get_group(
-    group_id: int,
+    group_id: Id,
     current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> GroupDetail:
@@ -55,7 +56,7 @@ def get_group(
     status_code=status.HTTP_201_CREATED,
 )
 def add_member(
-    group_id: int,
+    group_id: Id,
     payload: AddMemberRequest,
     current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
@@ -86,8 +87,8 @@ def add_member(
 
 @router.delete("/{group_id}/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
 def remove_member(
-    group_id: int,
-    user_id: int,
+    group_id: Id,
+    user_id: Id,
     current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> Response:

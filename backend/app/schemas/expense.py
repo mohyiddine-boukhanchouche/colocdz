@@ -1,25 +1,22 @@
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Literal
-from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.domain.money import validate_amount
-
-
-def today_algiers() -> date:
-    return datetime.now(ZoneInfo("Africa/Algiers")).date()
+from app.core.dates import today_algiers
+from app.domain.money import MAX_ORIGINAL_AMOUNT, validate_amount
+from app.schemas.common import Id
 
 
 def _parse_money_value(value: object, *, name: str) -> Decimal:
-    if isinstance(value, bool) or isinstance(value, float):
-        raise ValueError(f"{name} must be a decimal string, not a float")
+    if isinstance(value, bool) or isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a decimal string")
     if isinstance(value, Decimal):
         amount = value
-    elif isinstance(value, (str, int)):
+    elif isinstance(value, str):
         try:
-            amount = Decimal(str(value))
+            amount = Decimal(value)
         except InvalidOperation as exc:
             raise ValueError(f"{name} must be a valid decimal") from exc
     else:
@@ -28,11 +25,13 @@ def _parse_money_value(value: object, *, name: str) -> Decimal:
         validate_amount(amount, name=name)
     except (TypeError, ValueError) as exc:
         raise ValueError(str(exc)) from exc
+    if amount > MAX_ORIGINAL_AMOUNT:
+        raise ValueError(f"{name} must not exceed 9999999999.99")
     return amount
 
 
 class ExpenseParticipantInput(BaseModel):
-    user_id: int = Field(gt=0)
+    user_id: Id
     amount: Decimal | None = None
 
     @field_validator("amount", mode="before")
@@ -47,7 +46,7 @@ class ExpenseCreate(BaseModel):
     description: str = Field(min_length=1, max_length=200)
     amount: Decimal
     currency: Literal["DZD", "EUR", "USD"]
-    paid_by: int = Field(gt=0)
+    paid_by: Id
     expense_date: date = Field(default_factory=today_algiers)
     split_type: Literal["equal", "custom"]
     participants: list[ExpenseParticipantInput] = Field(min_length=1)

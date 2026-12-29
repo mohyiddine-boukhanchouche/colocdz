@@ -10,9 +10,9 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_frankfurter_client
 from app.clients import frankfurter as frankfurter_module
 from app.clients.frankfurter import FetchedRate, FrankfurterClient, FrankfurterError
-from app.domain import convert
 from app.main import app
 from app.models import ExchangeRate, Expense, ExpenseShare, GroupMember
+from app.repositories import group_repository
 from app.schemas.expense import today_algiers
 
 PASSWORD = "Secret123!"
@@ -216,9 +216,10 @@ def test_rate_is_quantized_before_conversion_and_storage(
 
     assert response.status_code == 201
     expected_rate = Decimal("150.12345679")
-    expected_amount_dzd = convert(Decimal("123.45"), expected_rate)
+    expected_amount_dzd = Decimal("18532.74")
     body = response.json()
     assert body["exchange_rate"] == "150.12345679"
+    assert body["amount_dzd"] == "18532.74"
     assert body["amount_dzd"] == str(expected_amount_dzd)
     stored = db_session.scalar(select(Expense))
     assert stored is not None
@@ -322,6 +323,48 @@ def test_currency_rates_endpoint_fetches_then_caches(
     assert db_session.scalar(select(func.count()).select_from(ExchangeRate)) == 1
 
 
+def test_currency_rates_rejects_future_date_without_call_or_cache(
+    client: TestClient, fake_fx: FakeFrankfurterClient, db_session: Session
+) -> None:
+    _, headers = register_and_login(client, "owner", "owner@example.com")
+    future = (today_algiers() + timedelta(days=1)).isoformat()
+
+    response = client.get(f"/currencies/rates?base=EUR&date={future}", headers=headers)
+
+    assert response.status_code == 422
+    assert fake_fx.calls == []
+    assert db_session.scalar(select(func.count()).select_from(ExchangeRate)) == 0
+
+
+def test_create_expense_checks_active_members_from_one_query_after_lock(
+    client: TestClient, fake_fx: FakeFrankfurterClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user_ids, headers, group_id = setup_group(client)
+    list_calls = 0
+    get_calls = 0
+    original_list = group_repository.list_active_member_user_ids
+    original_get = group_repository.get_active_member
+
+    def spy_list(db: Session, group_id: int) -> list[int]:
+        nonlocal list_calls
+        list_calls += 1
+        return original_list(db, group_id)
+
+    def spy_get(db: Session, group_id: int, user_id: int):
+        nonlocal get_calls
+        get_calls += 1
+        return original_get(db, group_id, user_id)
+
+    monkeypatch.setattr(group_repository, "list_active_member_user_ids", spy_list)
+    monkeypatch.setattr(group_repository, "get_active_member", spy_get)
+
+    response = post_expense(client, group_id, make_payload(user_ids), headers[0])
+
+    assert response.status_code == 201
+    assert list_calls == 1
+    assert get_calls == 1
+
+
 @pytest.mark.parametrize(
     "payload",
     [
@@ -404,6 +447,48 @@ def test_currency_rates_endpoint_fetches_then_caches(
             "split_type": "equal",
             "participants": [{"user_id": 1}],
         },
+        {
+            "description": "Courses",
+            "amount": 10,
+            "currency": "DZD",
+            "paid_by": 1,
+            "expense_date": "2026-12-29",
+            "split_type": "equal",
+            "participants": [{"user_id": 1}],
+        },
+        {
+            "description": "Courses",
+            "amount": 10.0,
+            "currency": "DZD",
+            "paid_by": 1,
+            "expense_date": "2026-12-29",
+            "split_type": "equal",
+            "participants": [{"user_id": 1}],
+        },
+        {
+            "description": "Courses",
+            "amount": "10.00",
+            "currency": "DZD",
+            "paid_by": 1,
+            "expense_date": "2026-12-29",
+            "split_type": "custom",
+            "participants": [
+                {"user_id": 1, "amount": 5},
+                {"user_id": 2, "amount": "5.00"},
+            ],
+        },
+        {
+            "description": "Courses",
+            "amount": "10.00",
+            "currency": "DZD",
+            "paid_by": 1,
+            "expense_date": "2026-12-29",
+            "split_type": "custom",
+            "participants": [
+                {"user_id": 1, "amount": 5.0},
+                {"user_id": 2, "amount": "5.00"},
+            ],
+        },
     ],
 )
 def test_expense_validation_errors_return_422(
@@ -420,6 +505,56 @@ def test_expense_validation_errors_return_422(
     assert db_session.scalar(select(func.count()).select_from(Expense)) == 0
     assert db_session.scalar(select(func.count()).select_from(ExpenseShare)) == 0
     assert fake_fx.calls == []
+
+
+@pytest.mark.parametrize(
+    "payload_factory",
+    [
+        lambda user_ids: make_payload(user_ids, amount="10000000000.00", currency="DZD"),
+        lambda user_ids: make_payload(
+            user_ids,
+            amount="10000000000.00",
+            currency="DZD",
+            split_type="custom",
+            participants=[{"user_id": user_ids[0], "amount": "10000000000.00"}],
+        ),
+    ],
+)
+def test_original_amount_or_share_above_limit_returns_422_and_saves_nothing(
+    client: TestClient,
+    fake_fx: FakeFrankfurterClient,
+    db_session: Session,
+    payload_factory,
+) -> None:
+    user_ids, headers, group_id = setup_group(client)
+
+    response = post_expense(client, group_id, payload_factory(user_ids), headers[0])
+
+    assert response.status_code == 422
+    assert db_session.scalar(select(func.count()).select_from(Expense)) == 0
+    assert db_session.scalar(select(func.count()).select_from(ExpenseShare)) == 0
+    assert db_session.scalar(select(func.count()).select_from(ExchangeRate)) == 0
+    assert fake_fx.calls == []
+
+
+def test_converted_amount_dzd_above_limit_returns_422_and_saves_nothing(
+    client: TestClient, fake_fx: FakeFrankfurterClient, db_session: Session
+) -> None:
+    user_ids, headers, group_id = setup_group(client, member_count=2)
+    fake_fx.rate = Decimal("10000000")
+    payload = make_payload(
+        user_ids,
+        amount="1000000000.00",
+        currency="EUR",
+    )
+
+    response = post_expense(client, group_id, payload, headers[0])
+
+    assert response.status_code == 422
+    assert db_session.scalar(select(func.count()).select_from(Expense)) == 0
+    assert db_session.scalar(select(func.count()).select_from(ExpenseShare)) == 0
+    assert db_session.scalar(select(func.count()).select_from(ExchangeRate)) == 0
+    assert len(fake_fx.calls) == 1
 
 
 def test_future_expense_date_returns_422(
@@ -519,6 +654,29 @@ def test_former_member_is_forbidden_and_triggers_no_http_call(
     assert db_session.scalar(select(func.count()).select_from(Expense)) == 1
 
 
+def test_former_member_who_created_expense_gets_403_on_read_and_delete(
+    client: TestClient, fake_fx: FakeFrankfurterClient, db_session: Session
+) -> None:
+    user_ids, headers, group_id = setup_group(client, member_count=2)
+    former_id = user_ids[1]
+    created = post_expense(
+        client,
+        group_id,
+        make_payload([former_id], paid_by=former_id, currency="DZD"),
+        headers[1],
+    )
+    assert created.status_code == 201
+    assert created.json()["created_by"] == former_id
+    expense_id = created.json()["id"]
+
+    removed = client.delete(f"/groups/{group_id}/members/{former_id}", headers=headers[0])
+    assert removed.status_code == 204
+
+    assert client.get(f"/expenses/{expense_id}", headers=headers[1]).status_code == 403
+    assert client.delete(f"/expenses/{expense_id}", headers=headers[1]).status_code == 403
+    assert db_session.scalar(select(func.count()).select_from(Expense)) == 1
+
+
 def _fx_failure_get(scenario: str):
     request = httpx.Request("GET", "https://api.frankfurter.dev/v2/rate/EUR/DZD")
 
@@ -587,6 +745,39 @@ def test_fx_failure_returns_503_and_saves_nothing(
     assert db_session.scalar(select(func.count()).select_from(ExchangeRate)) == 0
 
 
+@pytest.mark.parametrize(
+    "bad_rate",
+    [Decimal("1e30"), Decimal("1e11"), Decimal("0.000000001")],
+)
+def test_invalid_quantized_rate_returns_503_and_caches_nothing(
+    client: TestClient,
+    fake_fx: FakeFrankfurterClient,
+    db_session: Session,
+    bad_rate: Decimal,
+) -> None:
+    user_ids, headers, group_id = setup_group(client, member_count=2)
+    fake_fx.rate = bad_rate
+
+    response = post_expense(client, group_id, make_payload(user_ids), headers[0])
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == (
+        "Exchange rate unavailable, try again or enter the amount in DZD"
+    )
+    assert db_session.scalar(select(func.count()).select_from(Expense)) == 0
+    assert db_session.scalar(select(func.count()).select_from(ExpenseShare)) == 0
+    assert db_session.scalar(select(func.count()).select_from(ExchangeRate)) == 0
+    assert len(fake_fx.calls) == 1
+
+    rates = client.get("/currencies/rates?base=EUR&date=2026-12-29", headers=headers[0])
+    assert rates.status_code == 503
+    assert rates.json()["detail"] == (
+        "Exchange rate unavailable, try again or enter the amount in DZD"
+    )
+    assert len(fake_fx.calls) == 2
+    assert db_session.scalar(select(func.count()).select_from(ExchangeRate)) == 0
+
+
 def test_outsider_cannot_read_or_delete_expense_by_id(
     client: TestClient, fake_fx: FakeFrankfurterClient, db_session: Session
 ) -> None:
@@ -612,7 +803,7 @@ def test_delete_expense_by_creator_or_owner_but_not_another_member(
     client: TestClient, fake_fx: FakeFrankfurterClient, db_session: Session
 ) -> None:
     user_ids, headers, group_id = setup_group(client)
-    owner_id, creator_id = user_ids[0], user_ids[1]
+    creator_id = user_ids[1]
 
     first = post_expense(
         client,
@@ -647,7 +838,6 @@ def test_delete_expense_by_creator_or_owner_but_not_another_member(
     assert client.get(f"/expenses/{second_id}", headers=headers[0]).status_code == 404
     assert db_session.scalar(select(func.count()).select_from(Expense)) == 0
     assert db_session.scalar(select(func.count()).select_from(ExpenseShare)) == 0
-    assert owner_id != creator_id
 
 
 def test_delete_expense_returns_409_when_a_participant_has_left(
@@ -726,13 +916,73 @@ def test_list_expenses_is_newest_first_and_scoped_to_group(
     )
     assert first.status_code == 201
     assert second.status_code == 201
+    other_group_id = create_group(client, headers[0], name="Autre")
+    other = post_expense(
+        client,
+        other_group_id,
+        make_payload([user_ids[0]], amount="30.00", currency="DZD"),
+        headers[0],
+    )
+    assert other.status_code == 201
 
     listed = client.get(f"/groups/{group_id}/expenses", headers=headers[1])
     assert listed.status_code == 200
-    assert [expense["id"] for expense in listed.json()] == [
+    listed_ids = [expense["id"] for expense in listed.json()]
+    assert listed_ids == [
         second.json()["id"],
         first.json()["id"],
     ]
+    assert other.json()["id"] not in listed_ids
+
+
+@pytest.mark.parametrize("bad_id", [0, -1, 2147483648])
+def test_expense_path_ids_out_of_range_return_422(
+    client: TestClient,
+    fake_fx: FakeFrankfurterClient,
+    db_session: Session,
+    bad_id: int,
+) -> None:
+    user_ids, headers, _ = setup_group(client, member_count=2)
+    payload = make_payload([user_ids[0]], currency="DZD")
+
+    responses = [
+        client.post(f"/groups/{bad_id}/expenses", json=payload, headers=headers[0]),
+        client.get(f"/groups/{bad_id}/expenses", headers=headers[0]),
+        client.get(f"/expenses/{bad_id}", headers=headers[0]),
+        client.delete(f"/expenses/{bad_id}", headers=headers[0]),
+    ]
+
+    for response in responses:
+        assert response.status_code == 422
+    assert db_session.scalar(select(func.count()).select_from(Expense)) == 0
+    assert fake_fx.calls == []
+
+
+@pytest.mark.parametrize("bad_id", [0, -1, 2147483648])
+@pytest.mark.parametrize("field", ["paid_by", "participant"])
+def test_expense_body_ids_out_of_range_return_422(
+    client: TestClient,
+    fake_fx: FakeFrankfurterClient,
+    db_session: Session,
+    bad_id: int,
+    field: str,
+) -> None:
+    user_ids, headers, group_id = setup_group(client, member_count=2)
+    if field == "paid_by":
+        payload = make_payload(user_ids, paid_by=bad_id, currency="DZD")
+    else:
+        payload = make_payload(
+            [user_ids[0]],
+            currency="DZD",
+            participants=[{"user_id": bad_id}],
+        )
+
+    response = post_expense(client, group_id, payload, headers[0])
+
+    assert response.status_code == 422
+    assert db_session.scalar(select(func.count()).select_from(Expense)) == 0
+    assert db_session.scalar(select(func.count()).select_from(ExpenseShare)) == 0
+    assert fake_fx.calls == []
 
 
 @pytest.mark.parametrize(
