@@ -99,8 +99,8 @@ No/invalid/expired token → 401. Object does not exist → 404. Exists but not 
 | GET /expenses/{id}, DELETE /expenses/{id} | 200/204 | delete → 409 if payer or a participant has left the group |
 | GET /groups/{id}/balances | 200 | active members, `{user_id, username, balance}` |
 | GET /groups/{id}/settlements/suggested | 200 | computed, never stored |
-| GET /groups/{id}/settlements | 200 | recorded ones with status |
-| POST /settlements | 201 | `{group_id, from_user_id, to_user_id, amount}` → PENDING |
+| GET /groups/{id}/settlements | 200 | recorded ones with status, newest first |
+| POST /settlements | 201 | `{group_id, from_user_id, to_user_id, amount}` → PENDING; `from_user_id`/`to_user_id` must be active members (otherwise 422) |
 | POST /settlements/{id}/confirm, /cancel | 200 | not PENDING → 409 |
 | GET /currencies/rates?base=EUR&date= | 200 | authenticated; `base` default `EUR`, `date` default today (`Africa/Algiers`), future `date` → 422 |
 | GET /health | 200 | no auth |

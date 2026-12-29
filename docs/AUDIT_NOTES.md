@@ -369,3 +369,59 @@ lock », puis repasse au vert une fois le verrou restauré.
    avant le verrou peut être périmée dans la session SQLAlchemy :
    `populate_existing=True` force la relecture de l'état réel (par exemple `COMPLETED`
    par une confirmation concurrente), ce qui garantit un 409 sur la double confirmation.
+
+## Phase 5 — Correctifs de revue
+
+### Fichiers modifiés
+
+- `backend/app/repositories/settlement_repository.py` : `populate_existing=True` sur
+  `list_by_group` (soldes et totals `PENDING`).
+- `backend/app/repositories/group_repository.py` : `populate_existing=True` sur
+  `list_expenses_with_shares` (soldes).
+- `backend/app/tests/test_settlements.py` : détection d'attente corrigée via
+  `pg_stat_activity` + `pg_blocking_pids` depuis une connexion `AUTOCOMMIT` ; tests de
+  concurrence confirm/cancel sur deux sessions ; test `pending_out` (4 utilisateurs) ;
+  tests `CANCELLED`/`COMPLETED` hors limite ; tests 403 avant 409 ; tests de relecture
+  `populate_existing` des listes de règlements et de dépenses.
+- `docs/SPEC.md` : `GET /groups/{id}/settlements` trié du plus récent au plus ancien ;
+  `POST /settlements` avec `from_user_id`/`to_user_id` inactifs → 422.
+- `docs/AUDIT_NOTES.md` : cette section.
+
+### Preuve des mutations
+
+Chaque nouveau test a été exécuté contre le code cassé volontairement puis restauré :
+retrait de `pending_out` (201 au lieu de 409), suppression du filtre `status != PENDING`
+(409 sur annulé/terminé), statut vérifié avant permission (409 au lieu de 403), retrait
+de `populate_existing` (état `PENDING` ou ancien payeur conservé), retrait de
+`with_for_update()` (la requête B n'attend pas le verrou du groupe et le test de
+concurrence échoue), retrait de `populate_existing` sur `get_by_id` (B répond 200 au
+lieu de 409). Tous les tests échouent sous mutation et repassent après restauration.
+
+### Chemin d'une requête
+
+`POST /settlements/{id}/confirm` → `app/api/routes/settlements.py` (`confirm_settlement`)
+→ `app/services/settlement_service.py` (`confirm_settlement` → `_load_locked_settlement`,
+`group_service.is_active_member`, contrôle du statut) → `app/repositories/group_repository.py`
+(`get_for_update` : `SELECT ... FROM groups ... FOR UPDATE`) et
+`app/repositories/settlement_repository.py` (`get_by_id` avec `populate_existing=True`)
+→ PostgreSQL ; la transaction B attend le verrou de groupe tenu par A, puis relit le
+statut commité par A et renvoie 409 sans modifier `status` ni `settled_at`.
+
+### Questions d'examen probables
+
+1. **Pourquoi ne pas compter toutes les lignes `pg_locks` pour détecter l'attente ?**
+   Parce que `pg_locks` contient des verrous non accordés sans rapport (autres tables,
+   autres transactions). On interroge `pg_stat_activity` pour la requête bloquée qui
+   contient `FOR UPDATE` sur `groups` et on exige que `pg_blocking_pids(pid)` contienne
+   le pid de la session A. La connexion de surveillance est en `AUTOCOMMIT` pour ne pas
+   garder elle-même une transaction ouverte.
+2. **Pourquoi `list_by_group` et `list_expenses_with_shares` doivent-ils relire avec
+   `populate_existing=True` ?**
+   SQLAlchemy garde les objets déjà chargés dans l'identité map de la session : sans
+   relecture forcée, un règlement `PENDING` ou une dépense modifiée par une autre
+   transaction resterait avec ses anciennes valeurs et les soldes/limites seraient faux.
+3. **Pourquoi les règlements `CANCELLED` et `COMPLETED` ne doivent-ils pas entrer dans
+   `pending_out`/`pending_in` ?**
+   seuls les règlements `PENDING` représentent de l'argent promis mais pas encore
+   déplacé ; un `COMPLETED` est déjà compté dans les soldes et un `CANCELLED` n'a plus
+   d'effet. Les recompter réduirait doublement la limite disponible.
