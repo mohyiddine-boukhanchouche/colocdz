@@ -12,6 +12,9 @@ from app.models import User
 from app.repositories import user_repository
 from app.schemas.user import UserCreate, UserRead
 
+_DUMMY_PASSWORD_HASH = hash_password("dummy-password-for-timing-equalisation")
+_UNIQUE_VIOLATION_SQLSTATE = "23505"
+
 
 class DuplicateUserError(Exception):
     pass
@@ -39,16 +42,21 @@ def register_user(db: Session, payload: UserCreate) -> User:
     try:
         user_repository.add(db, user)
         db.commit()
-    except IntegrityError:
+    except IntegrityError as exc:
         db.rollback()
-        raise DuplicateUserError from None
+        if getattr(exc.orig, "sqlstate", None) == _UNIQUE_VIOLATION_SQLSTATE:
+            raise DuplicateUserError from None
+        raise
     db.refresh(user)
     return user
 
 
 def authenticate_user(db: Session, email: str, password: str) -> User:
     user = user_repository.get_by_email(db, email.strip().lower())
-    if user is None or not verify_password(password, user.hashed_password):
+    if user is None:
+        verify_password(password, _DUMMY_PASSWORD_HASH)
+        raise InvalidCredentialsError
+    if not verify_password(password, user.hashed_password):
         raise InvalidCredentialsError
     return user
 
