@@ -14,7 +14,12 @@ def get_by_id(db: Session, settlement_id: int) -> Settlement | None:
 
 
 def list_by_group(db: Session, group_id: int) -> list[Settlement]:
-    statement = select(Settlement).where(Settlement.group_id == group_id).order_by(Settlement.id)
+    statement = (
+        select(Settlement)
+        .where(Settlement.group_id == group_id)
+        .order_by(Settlement.id)
+        .execution_options(populate_existing=True)
+    )
     return list(db.scalars(statement))
 
 

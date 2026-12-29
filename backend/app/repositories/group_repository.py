@@ -94,6 +94,7 @@ def list_expenses_with_shares(db: Session, group_id: int) -> list[Expense]:
         .where(Expense.group_id == group_id)
         .options(selectinload(Expense.shares))
         .order_by(Expense.id)
+        .execution_options(populate_existing=True)
     )
     return list(db.scalars(statement))
 
