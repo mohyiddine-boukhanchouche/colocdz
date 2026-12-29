@@ -102,7 +102,7 @@ No/invalid/expired token → 401. Object does not exist → 404. Exists but not 
 | GET /groups/{id}/settlements | 200 | recorded ones with status |
 | POST /settlements | 201 | `{group_id, from_user_id, to_user_id, amount}` → PENDING |
 | POST /settlements/{id}/confirm, /cancel | 200 | not PENDING → 409 |
-| GET /currencies/rates?base=EUR&date= | 200 | authenticated |
+| GET /currencies/rates?base=EUR&date= | 200 | authenticated; `base` default `EUR`, `date` default today (`Africa/Algiers`), future `date` → 422 |
 | GET /health | 200 | no auth |
 
 Expense request:
@@ -116,6 +116,28 @@ Expense request:
 Validation (422): amount > 0 with at most 2 decimals; at least 1 participant, no duplicates;
 `equal` forbids participant amounts; `custom` requires each > 0 and an exact sum;
 all ids are active members; date not in the future (today = `Africa/Algiers`, default today).
+Money fields in request JSON must be strings (integers and floats are rejected).
+
+Expense response (`ExpenseRead`):
+```json
+{"id": 1, "group_id": 1, "paid_by": 1, "created_by": 1, "description": "Courses",
+ "amount": "100.00", "currency": "EUR", "exchange_rate": "150.25000000",
+ "amount_dzd": "15025.00", "split_type": "equal", "expense_date": "2026-12-29",
+ "created_at": "2026-12-29T12:00:00Z",
+ "shares": [{"user_id": 1, "share_original": "33.34", "share_dzd": "5008.34"}]}
+```
+
+`GET /currencies/rates` query defaults: `base=EUR`, `date` = today in `Africa/Algiers`.
+`base` is trimmed and uppercased and must be `DZD`, `EUR` or `USD` (otherwise 422);
+a `date` after today in `Africa/Algiers` returns 422 before any cache lookup or external call.
+
+Currency rate response (`CurrencyRateRead`):
+```json
+{"date": "2026-12-29", "base": "EUR", "quote": "DZD", "rate": "149.59310000",
+ "rate_date": "2026-12-29", "source_date": "2026-12-29"}
+```
+Money amounts, shares, `exchange_rate` and `rate` are JSON strings;
+`exchange_rate` and `rate` are 8-decimal strings, amounts/shares are 2-decimal strings.
 
 **Settlement creation limit (409 if exceeded):**
 `amount <= min(-balance[from] - pending_out[from], balance[to] - pending_in[to])`

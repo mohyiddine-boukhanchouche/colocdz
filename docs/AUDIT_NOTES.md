@@ -184,3 +184,83 @@ renvoyer 403/404/409.
    `compute_balances` du domaine pur. Les règlements `PENDING` et `CANCELLED` sont ignorés
    par le domaine ; un solde cible différent de `0.00`, ou la présence d'un règlement
    `PENDING` impliquant ce membre, renvoie 409 sans modifier `left_at`.
+
+## Phase 4 — Devises, cache de taux et dépenses
+
+### Fichiers créés / modifiés
+
+- `backend/app/clients/frankfurter.py` : client HTTP v2 `/rate/{BASE}/DZD` (paramètre
+  `providers` si configuré, timeout de configuration), parsing JSON avec
+  `parse_float=Decimal, parse_int=Decimal`, validation `base`, `quote`, date et `rate > 0`,
+  erreurs normalisées en `FrankfurterError`.
+- `backend/app/repositories/rate_repository.py` : lecture du cache
+  `(base_currency, target_currency, rate_date)` et insertion avec
+  `INSERT ... ON CONFLICT DO NOTHING`.
+- `backend/app/repositories/expense_repository.py` : lecture des dépenses avec
+  `selectinload(Expense.shares)`, liste triée du plus récent au plus ancien, relecture avec
+  `execution_options(populate_existing=True)`.
+- `backend/app/services/currency_service.py` : raccourci DZD = 1 sans appel, cache d'abord,
+  quantification du taux à 8 décimales en `ROUND_HALF_UP` avant stockage et conversion,
+  `source_date` = date renvoyée par Frankfurter, erreur 503.
+- `backend/app/services/expense_service.py` : création (contrôle d'adhésion sans verrou →
+  taux → verrou groupe → recontrôle acteur/payeur/participants → écriture → un seul commit),
+  liste, lecture et suppression (verrou groupe → relecture dépense avec `populate_existing`
+  → permissions → contrôle des membres partis), calculs délégués à `app.domain`
+  (`convert`, `split_equal`, `allocate`) et contrôle d'adhésion réutilisé depuis
+  `group_service`.
+- `backend/app/schemas/expense.py`, `backend/app/schemas/currency.py` : validation des
+  montants en chaînes décimales, dates futures refusées (aujourd'hui en `Africa/Algiers`),
+  parts égales/custom, réponses avec montants en chaînes.
+- `backend/app/api/routes/expenses.py`, `backend/app/api/routes/currencies.py` : routes
+  `POST/GET /groups/{id}/expenses`, `GET/DELETE /expenses/{id}`, `GET /currencies/rates`.
+- `backend/app/api/deps.py` : dépendance `get_frankfurter_client` remplaçable en test.
+- `backend/app/repositories/group_repository.py` : lecture d'adhésion avec
+  `populate_existing` et liste des ids de membres actifs après verrou.
+- `backend/app/main.py` : enregistrement des routeurs dépenses et devises.
+- `backend/app/tests/test_expenses.py`, `backend/app/tests/test_frankfurter.py` : T6 et T7
+  via l'API, validations 422, adhésions/payeur/participants, ancien membre 403, DZD et cache
+  sans appel HTTP, échecs/timeout/malformed → 503 sans écriture, autorisations de lecture et
+  suppression, suppression 409 si payeur/participant a quitté, tests client sans réseau.
+
+### Chemin d'une requête
+
+`POST /groups/{id}/expenses` (TestClient ou frontend plus tard) →
+`app/api/routes/expenses.py` (`create_expense`) →
+`app/services/expense_service.py` (`create_expense`) :
+1. contrôle d'adhésion de l'acteur sans verrou (`group_service.is_active_member`), donc un
+   non-membre est refusé en 403 avant tout appel HTTP ;
+2. `app/services/currency_service.py` (`get_rate`) : DZD = 1 sans appel, sinon
+   `rate_repository.get_by_pair_and_date` puis, si absent, `FrankfurterClient.fetch_rate`
+   en HTTP avec timeout, quantification à 8 décimales, puis
+   `rate_repository.insert_if_absent` (`ON CONFLICT DO NOTHING`) ;
+3. `group_repository.get_for_update` (verrou `SELECT ... FOR UPDATE` sur `groups`), puis
+   nouveau contrôle acteur, payeur et participants ;
+4. calcul `convert` / `split_equal` ou `allocate` dans `app/domain`, ajout de `Expense` et
+   `ExpenseShare` via `expense_repository.add_expense`, puis un seul `db.commit()` vers les
+   tables PostgreSQL `expenses`, `expense_shares` et `exchange_rates`.
+
+### Questions d'examen probables
+
+1. **Pourquoi le verrou sur `groups` est-il pris après l'appel Frankfurter, et pourquoi
+   relire avec `populate_existing` ?**
+   Tenir un verrou de ligne pendant un appel réseau bloquerait toutes les opérations du
+   groupe (et pourrait épuiser les connexions si l'API externe ralentit). On résout donc le
+   taux d'abord, puis on verrouille le groupe pour sérialiser création/suppression de
+   dépense et retrait de membre. Les lectures faites avant le verrou pouvant être périmées
+   après l'attente, on relit les adhésions et la dépense avec `populate_existing=True`
+   avant de décider.
+2. **Pourquoi quantifier le taux à 8 décimales avec `ROUND_HALF_UP` avant de convertir et
+   de stocker ?**
+   La colonne `exchange_rate` est un `NUMERIC(18,8)` : si on convertissait avec un taux plus
+   précis puis qu'on stockait un taux arrondi, `amount_dzd` ne correspondrait plus à
+   `amount * exchange_rate` enregistré. En quantifiant une seule fois avant `convert`, le
+   taux stocké et le taux utilisé sont identiques, et tout le calcul reste en `Decimal`
+   (aucun `float`).
+3. **Pourquoi `share_dzd` est-il calculé sur `amount_dzd` et non en convertissant chaque
+   `share_original` ?**
+   Convertir chaque part séparément ferait apparaître ou disparaître des centimes à cause
+   des arrondis, et la somme des parts DZD pourrait différer de `amount_dzd`. Pour un
+   partage égal on applique `split_equal(amount_dzd, ids)` et pour un partage personnalisé
+   `allocate(amount_dzd, share_original)` (plus fort reste) : la somme des `share_dzd` vaut
+   exactement `amount_dzd`, ce qui garantit aussi que la somme des soldes du groupe est
+   nulle.
