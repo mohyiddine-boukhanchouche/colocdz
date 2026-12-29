@@ -1,9 +1,13 @@
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from sqlalchemy import DateTime, ForeignKey, String, UniqueConstraint, func
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base
+
+if TYPE_CHECKING:
+    from app.models.user import User
 
 
 class Group(Base):
@@ -16,6 +20,7 @@ class Group(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    members: Mapped[list["GroupMember"]] = relationship(back_populates="group")
 
 
 class GroupMember(Base):
@@ -29,3 +34,6 @@ class GroupMember(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     left_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    group: Mapped[Group] = relationship(back_populates="members")
+    user: Mapped["User"] = relationship()

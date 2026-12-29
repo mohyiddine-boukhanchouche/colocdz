@@ -11,7 +11,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base
 
@@ -39,6 +39,11 @@ class Expense(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    shares: Mapped[list["ExpenseShare"]] = relationship(
+        back_populates="expense",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
 
 
 class ExpenseShare(Base):
@@ -56,3 +61,5 @@ class ExpenseShare(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
     share_original: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     share_dzd: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
+
+    expense: Mapped[Expense] = relationship(back_populates="shares")
