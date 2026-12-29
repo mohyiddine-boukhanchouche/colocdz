@@ -341,6 +341,73 @@ def test_remove_member_with_pending_settlement_returns_409(
     assert response.status_code == 409
 
 
+def test_remove_member_receiving_pending_settlement_returns_409(
+    client: TestClient, db_session: Session
+) -> None:
+    owner_id, owner_headers = register_and_login(client, "owner", "owner@example.com")
+    member_id, _ = register_and_login(client, "member", "member@example.com")
+    group = create_group(client, owner_headers)
+    group_id = group["id"]
+    assert add_member(client, group_id, "member@example.com", owner_headers).status_code == 201
+    insert_settlement(
+        db_session,
+        group_id,
+        from_user_id=owner_id,
+        to_user_id=member_id,
+        amount=Decimal("100.00"),
+        status="PENDING",
+    )
+
+    response = client.delete(f"/groups/{group_id}/members/{member_id}", headers=owner_headers)
+
+    assert response.status_code == 409
+    detail = client.get(f"/groups/{group_id}", headers=owner_headers)
+    assert member_id in [member["user_id"] for member in detail.json()["members"]]
+
+
+def test_former_member_cannot_add_or_remove_members(client: TestClient) -> None:
+    owner_id, owner_headers = register_and_login(client, "owner", "owner@example.com")
+    former_id, former_headers = register_and_login(client, "former", "former@example.com")
+    target_id, _ = register_and_login(client, "target", "target@example.com")
+    outsider_id, _ = register_and_login(client, "outsider", "outsider@example.com")
+    group = create_group(client, owner_headers)
+    group_id = group["id"]
+    assert add_member(client, group_id, "former@example.com", owner_headers).status_code == 201
+    assert add_member(client, group_id, "target@example.com", owner_headers).status_code == 201
+
+    removed = client.delete(f"/groups/{group_id}/members/{former_id}", headers=owner_headers)
+    assert removed.status_code == 204
+
+    add_response = add_member(client, group_id, "outsider@example.com", former_headers)
+    assert add_response.status_code == 403
+
+    remove_response = client.delete(
+        f"/groups/{group_id}/members/{target_id}",
+        headers=former_headers,
+    )
+    assert remove_response.status_code == 403
+
+    detail = client.get(f"/groups/{group_id}", headers=owner_headers)
+    assert [member["user_id"] for member in detail.json()["members"]] == [owner_id, target_id]
+    assert outsider_id not in [member["user_id"] for member in detail.json()["members"]]
+
+
+def test_owner_delete_already_removed_member_returns_404(client: TestClient) -> None:
+    owner_id, owner_headers = register_and_login(client, "owner", "owner@example.com")
+    member_id, _ = register_and_login(client, "member", "member@example.com")
+    group = create_group(client, owner_headers)
+    group_id = group["id"]
+    assert add_member(client, group_id, "member@example.com", owner_headers).status_code == 201
+
+    first = client.delete(f"/groups/{group_id}/members/{member_id}", headers=owner_headers)
+    assert first.status_code == 204
+
+    second = client.delete(f"/groups/{group_id}/members/{member_id}", headers=owner_headers)
+    assert second.status_code == 404
+    detail = client.get(f"/groups/{group_id}", headers=owner_headers)
+    assert [member["user_id"] for member in detail.json()["members"]] == [owner_id]
+
+
 def test_remove_member_with_zero_balance_after_completed_settlement_succeeds(
     client: TestClient, db_session: Session
 ) -> None:

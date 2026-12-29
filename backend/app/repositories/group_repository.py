@@ -9,7 +9,12 @@ def get_by_id(db: Session, group_id: int) -> Group | None:
 
 
 def get_for_update(db: Session, group_id: int) -> Group | None:
-    return db.scalar(select(Group).where(Group.id == group_id).with_for_update())
+    return db.scalar(
+        select(Group)
+        .where(Group.id == group_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
 
 
 def add_group(db: Session, group: Group) -> Group:
@@ -26,7 +31,6 @@ def list_active_groups_for_user(db: Session, user_id: int) -> list[Group]:
             GroupMember.user_id == user_id,
             GroupMember.left_at.is_(None),
         )
-        .options(selectinload(Group.members))
         .order_by(Group.id)
     )
     return list(db.scalars(statement))
