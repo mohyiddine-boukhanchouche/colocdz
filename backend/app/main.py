@@ -4,6 +4,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.routes.auth import router as auth_router
+from app.api.routes.currencies import router as currencies_router
+from app.api.routes.expenses import router as expenses_router
 from app.api.routes.groups import router as groups_router
 from app.api.routes.health import router as health_router
 from app.api.routes.users import router as users_router
@@ -42,6 +44,8 @@ def create_app() -> FastAPI:
     app.include_router(auth_router)
     app.include_router(users_router)
     app.include_router(groups_router)
+    app.include_router(expenses_router)
+    app.include_router(currencies_router)
     return app
 
 

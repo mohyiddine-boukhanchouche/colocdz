@@ -45,12 +45,28 @@ def get_membership(db: Session, group_id: int, user_id: int) -> GroupMember | No
 
 
 def get_active_member(db: Session, group_id: int, user_id: int) -> GroupMember | None:
-    statement = select(GroupMember).where(
-        GroupMember.group_id == group_id,
-        GroupMember.user_id == user_id,
-        GroupMember.left_at.is_(None),
+    statement = (
+        select(GroupMember)
+        .where(
+            GroupMember.group_id == group_id,
+            GroupMember.user_id == user_id,
+            GroupMember.left_at.is_(None),
+        )
+        .execution_options(populate_existing=True)
     )
     return db.scalar(statement)
+
+
+def list_active_member_user_ids(db: Session, group_id: int) -> list[int]:
+    statement = (
+        select(GroupMember.user_id)
+        .where(
+            GroupMember.group_id == group_id,
+            GroupMember.left_at.is_(None),
+        )
+        .order_by(GroupMember.user_id)
+    )
+    return list(db.scalars(statement))
 
 
 def list_active_members_with_user(db: Session, group_id: int) -> list[GroupMember]:
