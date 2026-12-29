@@ -1,5 +1,7 @@
 import threading
 import time
+from collections.abc import Callable
+from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
@@ -8,8 +10,9 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.models import Expense, Group, Settlement
-from app.repositories import group_repository
-from app.tests.conftest import test_engine
+from app.repositories import group_repository, settlement_repository
+from app.services import balance_service
+from app.tests.conftest import TestSessionLocal, test_engine
 
 PASSWORD = "Secret123!"
 
@@ -151,6 +154,50 @@ def suggested_by_pair(client: TestClient, group_id: int, headers: dict[str, str]
     response = client.get(f"/groups/{group_id}/settlements/suggested", headers=headers)
     assert response.status_code == 200
     return response.json()
+
+
+def start_request(
+    request_fn: Callable[[], object],
+) -> tuple[threading.Thread, list, list[BaseException]]:
+    response_holder: list = []
+    error_holder: list[BaseException] = []
+    started = threading.Event()
+
+    def run() -> None:
+        started.set()
+        try:
+            response_holder.append(request_fn())
+        except BaseException as exc:  # pragma: no cover - surfaced by assertion below
+            error_holder.append(exc)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    assert started.wait(timeout=5)
+    return thread, response_holder, error_holder
+
+
+def wait_for_blocked_group_lock(blocker_pid: int, thread: threading.Thread) -> None:
+    statement = text(
+        "SELECT count(*) FROM pg_stat_activity "
+        "WHERE datname = current_database() "
+        "AND pid <> pg_backend_pid() "
+        "AND lower(query) LIKE '%for update%' "
+        "AND lower(query) LIKE '%from%groups%' "
+        "AND :blocker_pid = ANY(pg_blocking_pids(pid))"
+    )
+    deadline = time.monotonic() + 5
+    with test_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+        while time.monotonic() < deadline:
+            if not thread.is_alive():
+                pytest.fail(
+                    "second request finished before session A committed; it did not wait on "
+                    "the group row lock"
+                )
+            waiting = connection.scalar(statement, {"blocker_pid": blocker_pid})
+            if waiting:
+                return
+            time.sleep(0.01)
+    pytest.fail("second request was never observed waiting on the group row lock")
 
 
 def test_t3_balances_and_suggestions_through_api(client: TestClient, db_session: Session) -> None:
@@ -406,6 +453,149 @@ def test_list_settlements_is_newest_first(client: TestClient) -> None:
     assert all(item["settled_at"] is None for item in body)
 
 
+def test_pending_out_is_subtracted_from_the_available_limit(
+    client: TestClient, db_session: Session
+) -> None:
+    user_ids, headers, group_id = setup_group(client, member_count=4)
+    post_expense(
+        client,
+        group_id,
+        [user_ids[2], user_ids[3]],
+        user_ids[0],
+        "1000.00",
+        headers[0],
+    )
+    post_expense(client, group_id, [user_ids[3]], user_ids[1], "500.00", headers[1])
+
+    first = post_settlement(client, group_id, user_ids[3], user_ids[1], "500.00", headers[3])
+    assert first.status_code == 201
+
+    second = post_settlement(client, group_id, user_ids[3], user_ids[0], "600.00", headers[3])
+    assert second.status_code == 409
+    assert db_session.scalar(select(func.count()).select_from(Settlement)) == 1
+
+
+def test_cancelled_settlement_does_not_reduce_limit(client: TestClient) -> None:
+    user_ids, headers, group_id = setup_group(client)
+    create_t3_expenses(client, group_id, user_ids, headers[0])
+    created = post_settlement(client, group_id, user_ids[2], user_ids[0], "2000.00", headers[2])
+    assert created.status_code == 201
+    cancelled = client.post(f"/settlements/{created.json()['id']}/cancel", headers=headers[2])
+    assert cancelled.status_code == 200
+
+    full = post_settlement(client, group_id, user_ids[2], user_ids[0], "2333.33", headers[2])
+    assert full.status_code == 201
+
+
+def test_completed_settlement_does_not_reduce_limit(client: TestClient) -> None:
+    user_ids, headers, group_id = setup_group(client)
+    create_t3_expenses(client, group_id, user_ids, headers[0])
+    created = post_settlement(client, group_id, user_ids[2], user_ids[0], "1000.00", headers[2])
+    assert created.status_code == 201
+    confirmed = client.post(f"/settlements/{created.json()['id']}/confirm", headers=headers[0])
+    assert confirmed.status_code == 200
+
+    first_remaining = post_settlement(
+        client, group_id, user_ids[2], user_ids[0], "1333.33", headers[2]
+    )
+    assert first_remaining.status_code == 201
+    second_remaining = post_settlement(
+        client, group_id, user_ids[2], user_ids[1], "333.33", headers[2]
+    )
+    assert second_remaining.status_code == 201
+
+
+def test_completed_settlement_checks_permission_before_status(client: TestClient) -> None:
+    user_ids, headers, group_id = setup_group(client)
+    create_t3_expenses(client, group_id, user_ids, headers[0])
+    created = post_settlement(client, group_id, user_ids[2], user_ids[0], "1000.00", headers[2])
+    settlement_id = created.json()["id"]
+    confirmed = client.post(f"/settlements/{settlement_id}/confirm", headers=headers[0])
+    assert confirmed.status_code == 200
+    settled_at = confirmed.json()["settled_at"]
+
+    sender_confirm = client.post(f"/settlements/{settlement_id}/confirm", headers=headers[2])
+    assert sender_confirm.status_code == 403
+    other_confirm = client.post(f"/settlements/{settlement_id}/confirm", headers=headers[1])
+    assert other_confirm.status_code == 403
+    other_cancel = client.post(f"/settlements/{settlement_id}/cancel", headers=headers[1])
+    assert other_cancel.status_code == 403
+    cancel_after_confirm = client.post(f"/settlements/{settlement_id}/cancel", headers=headers[0])
+    assert cancel_after_confirm.status_code == 409
+
+    listed = client.get(f"/groups/{group_id}/settlements", headers=headers[0])
+    assert listed.json()[0]["status"] == "COMPLETED"
+    assert listed.json()[0]["settled_at"] == settled_at
+
+
+def test_cancelled_settlement_checks_permission_before_status(client: TestClient) -> None:
+    user_ids, headers, group_id = setup_group(client)
+    create_t3_expenses(client, group_id, user_ids, headers[0])
+    created = post_settlement(client, group_id, user_ids[2], user_ids[0], "1000.00", headers[2])
+    settlement_id = created.json()["id"]
+    cancelled = client.post(f"/settlements/{settlement_id}/cancel", headers=headers[2])
+    assert cancelled.status_code == 200
+
+    sender_confirm = client.post(f"/settlements/{settlement_id}/confirm", headers=headers[2])
+    assert sender_confirm.status_code == 403
+    other_confirm = client.post(f"/settlements/{settlement_id}/confirm", headers=headers[1])
+    assert other_confirm.status_code == 403
+    other_cancel = client.post(f"/settlements/{settlement_id}/cancel", headers=headers[1])
+    assert other_cancel.status_code == 403
+    receiver_confirm = client.post(f"/settlements/{settlement_id}/confirm", headers=headers[0])
+    assert receiver_confirm.status_code == 409
+    cancel_after_cancel = client.post(f"/settlements/{settlement_id}/cancel", headers=headers[2])
+    assert cancel_after_cancel.status_code == 409
+
+    listed = client.get(f"/groups/{group_id}/settlements", headers=headers[0])
+    assert listed.json()[0]["status"] == "CANCELLED"
+    assert listed.json()[0]["settled_at"] is None
+
+
+def test_load_group_balances_refreshes_stale_settlement_status(
+    client: TestClient, db_session: Session
+) -> None:
+    user_ids, headers, group_id = setup_group(client)
+    create_t3_expenses(client, group_id, user_ids, headers[0])
+    created = post_settlement(client, group_id, user_ids[2], user_ids[0], "1000.00", headers[2])
+    assert created.status_code == 201
+    settlement_id = created.json()["id"]
+
+    loaded = settlement_repository.list_by_group(db_session, group_id)
+    assert [settlement.id for settlement in loaded] == [settlement_id]
+    assert loaded[0].status == "PENDING"
+
+    confirmed = client.post(f"/settlements/{settlement_id}/confirm", headers=headers[0])
+    assert confirmed.status_code == 200
+
+    balances, settlements = balance_service.load_group_balances(db_session, group_id)
+    assert settlements[0].status == "COMPLETED"
+    assert balances[user_ids[0]] == Decimal("1333.33")
+    assert balances[user_ids[2]] == Decimal("-1666.66")
+
+
+def test_load_group_balances_refreshes_stale_expense_rows(
+    client: TestClient, db_session: Session
+) -> None:
+    user_ids, headers, group_id = setup_group(client)
+    expense = post_expense(client, group_id, user_ids, user_ids[0], "300.00", headers[0])
+
+    loaded = group_repository.list_expenses_with_shares(db_session, group_id)
+    assert [item.id for item in loaded] == [expense["id"]]
+    assert loaded[0].paid_by == user_ids[0]
+
+    with TestSessionLocal() as other_session:
+        row = other_session.get(Expense, expense["id"])
+        assert row is not None
+        row.paid_by = user_ids[1]
+        other_session.commit()
+
+    balances, _ = balance_service.load_group_balances(db_session, group_id)
+    assert balances[user_ids[0]] == Decimal("-100.00")
+    assert balances[user_ids[1]] == Decimal("200.00")
+    assert balances[user_ids[2]] == Decimal("-100.00")
+
+
 @pytest.mark.parametrize(
     "override",
     [
@@ -532,40 +722,15 @@ def test_concurrent_settlement_creation_waits_for_group_lock_then_returns_409(
     )
     db_session.add(pending_a)
     db_session.flush()
+    blocker_pid = db_session.scalar(text("SELECT pg_backend_pid()"))
+    assert blocker_pid is not None
 
-    response_holder: list = []
-    error_holder: list[BaseException] = []
-    started = threading.Event()
+    def make_request():
+        return post_settlement(client, group_id, user_ids[2], user_ids[0], "1000.00", headers[2])
 
-    def make_request() -> None:
-        started.set()
-        try:
-            response_holder.append(
-                post_settlement(client, group_id, user_ids[2], user_ids[0], "1000.00", headers[2])
-            )
-        except BaseException as exc:  # pragma: no cover - surfaced by assertion below
-            error_holder.append(exc)
-
-    thread = threading.Thread(target=make_request)
-    thread.start()
-    assert started.wait(timeout=5)
-
-    observed_wait = False
+    thread, response_holder, error_holder = start_request(make_request)
     try:
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            if not thread.is_alive():
-                pytest.fail(
-                    "second request finished before session A committed; it did not wait on "
-                    "the group row lock"
-                )
-            with test_engine.connect() as connection:
-                waiting = connection.scalar(text("SELECT count(*) FROM pg_locks WHERE NOT granted"))
-            if waiting:
-                observed_wait = True
-                break
-            time.sleep(0.01)
-        assert observed_wait, "second request was never observed waiting on a database lock"
+        wait_for_blocked_group_lock(blocker_pid, thread)
     finally:
         db_session.commit()
 
@@ -576,3 +741,57 @@ def test_concurrent_settlement_creation_waits_for_group_lock_then_returns_409(
     assert db_session.scalar(select(func.count()).select_from(Settlement)) == 1
     assert db_session.scalar(select(func.count()).select_from(Expense)) == 2
     assert db_session.scalar(select(func.count()).select_from(Group)) == 1
+
+
+@pytest.mark.parametrize(
+    ("a_final_status", "b_action", "b_actor_index"),
+    [
+        pytest.param("COMPLETED", "confirm", 0, id="a-completes-b-confirms"),
+        pytest.param("COMPLETED", "cancel", 2, id="a-completes-b-cancels"),
+        pytest.param("CANCELLED", "confirm", 0, id="a-cancels-b-confirms"),
+    ],
+)
+def test_concurrent_settlement_status_change_waits_for_group_lock(
+    client: TestClient,
+    db_session: Session,
+    a_final_status: str,
+    b_action: str,
+    b_actor_index: int,
+) -> None:
+    user_ids, headers, group_id = setup_group(client)
+    create_t3_expenses(client, group_id, user_ids, headers[0])
+    created = post_settlement(client, group_id, user_ids[2], user_ids[0], "1000.00", headers[2])
+    assert created.status_code == 201
+    settlement_id = created.json()["id"]
+
+    group = group_repository.get_for_update(db_session, group_id)
+    assert isinstance(group, Group)
+    settlement = settlement_repository.get_by_id(db_session, settlement_id)
+    assert settlement is not None
+    status_a = a_final_status
+    settled_at_a = datetime.now(UTC) if a_final_status == "COMPLETED" else None
+    settlement.status = status_a
+    settlement.settled_at = settled_at_a
+    db_session.flush()
+    blocker_pid = db_session.scalar(text("SELECT pg_backend_pid()"))
+    assert blocker_pid is not None
+
+    def make_request():
+        return client.post(
+            f"/settlements/{settlement_id}/{b_action}",
+            headers=headers[b_actor_index],
+        )
+
+    thread, response_holder, error_holder = start_request(make_request)
+    try:
+        wait_for_blocked_group_lock(blocker_pid, thread)
+    finally:
+        db_session.commit()
+
+    thread.join(timeout=5)
+    assert not thread.is_alive()
+    assert not error_holder, error_holder
+    assert response_holder[0].status_code == 409
+    db_session.refresh(settlement)
+    assert settlement.status == status_a
+    assert settlement.settled_at == settled_at_a
