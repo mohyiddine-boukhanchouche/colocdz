@@ -264,3 +264,108 @@ renvoyer 403/404/409.
    `allocate(amount_dzd, share_original)` (plus fort reste) : la somme des `share_dzd` vaut
    exactement `amount_dzd`, ce qui garantit aussi que la somme des soldes du groupe est
    nulle.
+
+## Phase 5 — Soldes, suggestions et règlements
+
+### Fichiers créés / modifiés
+
+- `backend/app/schemas/common.py`, `backend/app/schemas/expense.py` :
+  `parse_money_string` partagé (chaîne décimale uniquement, montant positif, au plus
+  2 décimales, plafond adapté à la colonne), utilisé par les dépenses et les règlements.
+- `backend/app/schemas/settlement.py` : `BalanceRead`, `SuggestedSettlementRead`,
+  `SettlementCreate` (ids bornés `Id`, montant en chaîne, `from != to`),
+  `SettlementRead` (montants sérialisés en chaînes JSON).
+- `backend/app/repositories/settlement_repository.py` : relecture d'un règlement avec
+  `execution_options(populate_existing=True)`, listes par groupe (ordre croissant pour les
+  calculs, plus récent d'abord pour l'API), insertion avec `flush()` seulement.
+- `backend/app/services/balance_service.py` : adaptateur unique base → domaine
+  (`ExpenseRecord`, `SettlementRecord`, `compute_balances`), réutilisé par
+  `group_service.remove_member` ; aucune formule de solde dupliquée.
+- `backend/app/services/settlement_service.py` : soldes des membres actifs, suggestions
+  via `simplify_debts` (jamais stockées), liste, création avec verrou groupe + contrôle
+  des `PENDING` + limite, confirmation/résiliation avec verrou, relecture
+  `populate_existing`, permission 403 avant statut 409, `settled_at` sur confirmation
+  seulement.
+- `backend/app/services/group_service.py` : `remove_member` appelle
+  `balance_service.load_group_balances`.
+- `backend/app/api/routes/settlements.py` et `backend/app/main.py` : six routes
+  (`GET /groups/{id}/balances`, `GET /groups/{id}/settlements/suggested`,
+  `GET /groups/{id}/settlements`, `POST /settlements`,
+  `POST /settlements/{id}/confirm`, `POST /settlements/{id}/cancel`) et enregistrement
+  du routeur.
+- `backend/app/tests/test_settlements.py` : T3 et T8 via l'API, limite 409, deux
+  `PENDING` qui dépassent la dette, seul le destinataire confirme, double confirmation
+  409, annulation puis confirmation 409, 403 pour externe et ancien membre sur chaque
+  nouvelle route, validations 422, 404, 401, ordre plus récent d'abord et test de
+  concurrence déterministe sur deux sessions PostgreSQL réelles.
+- `docs/AUDIT_NOTES.md` : cette section.
+
+### Formes des réponses (montants en chaînes JSON)
+
+- `GET /groups/{id}/balances` → liste des membres actifs :
+  `{"user_id": 1, "username": "owner", "balance": "2333.33"}`.
+- `GET /groups/{id}/settlements/suggested` → transferts calculés, jamais stockés :
+  `{"from_user_id": 3, "to_user_id": 1, "amount": "2333.33"}`.
+- `GET /groups/{id}/settlements` → liste triée du plus récent au plus ancien.
+- `POST /settlements` (201), `POST /settlements/{id}/confirm` (200) et
+  `POST /settlements/{id}/cancel` (200) → `SettlementRead` :
+  `{"id", "group_id", "from_user_id", "to_user_id", "amount", "status", "created_at",
+  "settled_at"}` ; `settled_at` vaut `null` tant que le règlement n'est pas confirmé.
+- Erreurs : 401 sans jeton valide, 404 groupe/règlement inexistant, 403 non-membre /
+  acteur non partie prenante / confirmation par un autre que le destinataire, 422
+  validation (montant, ids bornés, parties hors groupe actif), 409 limite dépassée ou
+  transition hors `PENDING`.
+
+### Chemin d'une requête
+
+`POST /settlements` (frontend pas encore branché en Phase 5 ; appelé par TestClient ou
+futur formulaire « Record ») → `app/api/routes/settlements.py` (`create_settlement`) →
+`app/services/settlement_service.py` (`create_settlement`) →
+`app/repositories/group_repository.py` (`get_for_update` :
+`SELECT ... FROM groups WHERE id = ... FOR UPDATE`) puis
+`list_active_member_user_ids` → `app/services/balance_service.py`
+(`load_group_balances` → `group_repository.list_expenses_with_shares` +
+`settlement_repository.list_by_group` → `app.domain.compute_balances`) →
+calcul des totaux `PENDING` et de la limite `min(-balance[from] - pending_out[from],
+balance[to] - pending_in[to])` → `settlement_repository.add_settlement` (`flush()`) →
+un seul `db.commit()` vers PostgreSQL (table `settlements`) → réponse `SettlementRead`.
+Pour confirmer ou annuler : chargement du règlement, verrou sur la ligne du groupe,
+relecture du règlement avec `populate_existing=True`, contrôle d'adhésion et de rôle
+(403) avant le statut (409), écriture, `commit` unique.
+
+### Preuve de verrouillage (concurrence)
+
+Le test `test_concurrent_settlement_creation_waits_for_group_lock_then_returns_409`
+utilise deux sessions PostgreSQL réelles : la session A verrouille la ligne du groupe et
+insère un règlement `PENDING` de `2000.00` (flush sans commit) ; une seconde requête
+HTTP est lancée dans un thread et le test attend d'observer dans `pg_locks` une
+acquisition non accordée (`NOT granted`) avant de committer A. Il ne dépend donc pas
+d'un délai fixe. Avec le verrou, la seconde requête attend, lit après le commit de A la
+dette restante (`333.33`) et renvoie 409. En retirant temporairement
+`.with_for_update()` de `get_for_update`, le même test échoue immédiatement avec
+« second request finished before session A committed; it did not wait on the group row
+lock », puis repasse au vert une fois le verrou restauré.
+
+### Questions d'examen probables
+
+1. **Pourquoi la création d'un règlement verrouille-t-elle la ligne du groupe avant de
+   lire les soldes et les montants `PENDING` ?**
+   Sans verrou, deux créations simultanées liraient le même solde et le même total
+   `PENDING`, valideraient chacune une part de la dette et créeraient ensemble des
+   règlements en attente dépassant la dette réelle. Le `SELECT ... FOR UPDATE` sur
+   `groups` sérialise la création, la confirmation, l'annulation, les dépenses et le
+   retrait de membre ; la seconde transaction attend puis relit l'état commité.
+2. **Pourquoi les suggestions de remboursement ne sont-elles jamais stockées ?**
+   Les suggestions sont une vue dérivée des soldes calculés par `compute_balances`, puis
+   simplifiés par `simplify_debts`. Les stocker créerait une seconde source de vérité qui
+   pourrait devenir obsolète après une dépense, une confirmation ou une annulation. Seul
+   un règlement créé explicitement par un utilisateur existe en base (`PENDING`, puis
+   `COMPLETED` ou `CANCELLED`).
+3. **Pourquoi vérifier la permission (403) avant le statut (409) lors d'une confirmation
+   ou annulation, et pourquoi relire avec `populate_existing=True` ?**
+   Un utilisateur qui n'a pas le droit d'agir ne doit pas apprendre l'état interne du
+   règlement : on répond d'abord 403, puis 409 seulement pour un acteur autorisé face à
+   un règlement déjà traité. Après avoir attendu le verrou du groupe, la ligne chargée
+   avant le verrou peut être périmée dans la session SQLAlchemy :
+   `populate_existing=True` force la relecture de l'état réel (par exemple `COMPLETED`
+   par une confirmation concurrente), ce qui garantit un 409 sur la double confirmation.
