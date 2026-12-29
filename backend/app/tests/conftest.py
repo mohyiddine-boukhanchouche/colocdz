@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.orm import sessionmaker
 
 from app.core.config import Settings
 
@@ -43,6 +44,7 @@ for name, value in TEST_ENV.items():
     os.environ[name] = value
 
 test_engine = create_engine(test_database_url, pool_pre_ping=True)
+TestSessionLocal = sessionmaker(bind=test_engine, autoflush=False, expire_on_commit=False)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -75,9 +77,7 @@ def clean_database(apply_migrations: None) -> None:
 
 @pytest.fixture
 def db_session():
-    from app.core.database import SessionLocal
-
-    session = SessionLocal()
+    session = TestSessionLocal()
     try:
         yield session
     finally:
@@ -85,14 +85,18 @@ def db_session():
 
 
 @pytest.fixture
-def client(db_session):
+def client():
     from fastapi.testclient import TestClient
 
     from app.core.database import get_db
     from app.main import app
 
     def override_get_db():
-        yield db_session
+        session = TestSessionLocal()
+        try:
+            yield session
+        finally:
+            session.close()
 
     app.dependency_overrides[get_db] = override_get_db
     try:
