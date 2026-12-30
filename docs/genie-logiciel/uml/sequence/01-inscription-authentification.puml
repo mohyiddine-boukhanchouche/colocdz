@@ -1,0 +1,72 @@
+@startuml seq-inscription
+' Inscription - UC-01 / UC-02 / UC-03
+' Sources : app/api/routes/auth.py, app/services/auth_service.py,
+'           app/core/security.py, app/repositories/user_repository.py
+
+title Séquence - Inscription et authentification
+
+actor Utilisateur
+participant "Frontend SPA\n(prévu, non implémenté)" as FE
+participant "AuthRoute\n/api/routes/auth.py" as R
+participant "AuthService\n/services/auth_service.py" as S
+participant "UserRepository\n/repositories/user_repository.py" as UR
+participant "Security\n/core/security.py" as SEC
+participant "PostgreSQL\nusers" as DB
+
+== Inscription ==
+Utilisateur -> FE : POST /auth/register {username,email,password}
+FE -> R : JSON
+R -> S : register_user(payload)
+S -> UR : get_by_email(email normalisé)
+UR -> DB : SELECT users WHERE email=...
+DB --> UR : user | null
+alt email ou username déjà pris
+  S --> R : DuplicateUserError
+  R --> FE : 409 Conflict
+else valide
+  S -> SEC : hash_password(password)  ' Argon2
+  SEC --> S : hashed_password
+  S -> UR : add(user)
+  UR -> DB : INSERT users (flush)
+  S -> DB : commit()
+  S --> R : User
+  R --> FE : 201 UserRead (sans hash)
+end
+
+== Authentification ==
+Utilisateur -> FE : POST /auth/login (OAuth2 form)
+FE -> R : username=email, password
+R -> S : authenticate_user(email, password)
+S -> UR : get_by_email(email.strip().lower())
+UR -> DB : SELECT users WHERE email=...
+DB --> UR : user | null
+alt email inconnu
+  S -> SEC : verify_password(password, _DUMMY_PASSWORD_HASH)
+  note right of S : égalisation des temps de réponse
+  S --> R : InvalidCredentialsError
+  R --> FE : 401 « Incorrect email or password »
+else mot de passe incorrect
+  S -> SEC : verify_password(password, user.hashed_password)
+  S --> R : InvalidCredentialsError
+  R --> FE : 401 (message identique)
+else valide
+  S -> SEC : create_access_token(user.id)  ' JWT HS256
+  SEC --> S : access_token
+  S --> R : token
+  R --> FE : 200 {access_token, token_type:"bearer"}
+end
+
+note over SEC
+  JWT : sub = user_id en string, exp = now + JWT_EXPIRE_MINUTES (UTC).
+  get_current_user (api/deps.py) : Bearer -> decode -> reload User -> 401 si invalide.
+end note
+
+== Profil ==
+Utilisateur -> FE : GET /users/me  (Authorization: Bearer)
+FE -> R : GET /users/me
+note right of R : get_current_user : decode JWT, reload user en base
+R -> S : to_user_read(user)
+S --> R : UserRead
+R --> FE : 200 UserRead
+
+@enduml

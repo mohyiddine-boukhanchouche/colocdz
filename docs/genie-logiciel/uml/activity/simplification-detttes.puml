@@ -1,0 +1,35 @@
+@startuml activity-detttes
+' Diagramme d'activité - Simplification des dettes (glouton)
+' Sources : app/domain/balances.py::simplify_debts
+
+title Activité - Simplification des dettes (simplify_debts)
+
+start
+:Entrée : soldes {user_id: balance} ;
+:Valider : montants finis <= 2 décimales ;
+if (Σ soldes == 0 ?) then (non)
+  :ValueError - balances must sum to zero ;
+  stop
+endif
+:Copier les soldes en centimes (ne pas muter l'entrée) ;
+:transferts = [] ;
+while (il existe un débiteur (balance < 0) ?) is (oui)
+  :débiteur = plus négatif (égalité -> plus petit user_id) ;
+  :créditeur = plus positif (égalité -> plus petit user_id) ;
+  :x = min(-balance[débiteur], balance[créditeur]) ;
+  :émettre (débiteur -> créditeur, x) ;
+  :balance[débiteur] += x ;
+  :balance[créditeur] -= x ;
+endwhile (non)
+:Tous les soldes == 0 ;
+:<= n-1 transferts ;
+stop
+
+legend right
+  Glouton déterministe : chaque transfert solde au moins
+  un solde -> au plus n-1 transferts. NON garanti minimal
+  (SPEC §3.5, test T9).
+  Montants en centimes entiers : aucun arrondi possible.
+end legend
+
+@enduml

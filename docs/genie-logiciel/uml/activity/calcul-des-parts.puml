@@ -1,0 +1,46 @@
+@startuml activity-calcul-parts
+' Diagramme d'activité - Calcul des parts d'une dépense
+' Sources : app/domain/splits.py (split_equal, allocate),
+'           app/domain/currency.py (convert), app/domain/money.py
+
+title Activité - Calcul des parts (égal / personnalisé)
+
+start
+:Entrées : montant, devise, taux, participants, split_type ;
+:Validation montants (Decimal fini, <= 2 décimales, > 0) ;
+if (montant invalide ?) then (oui)
+  :ValueError -> 422 ;
+  stop
+endif
+:amount_dzd = convert(amount, taux) = (amount x taux) arrondi HALF_UP au centime ;
+:ids = participants triés ;
+
+fork
+  :share_original : répartition dans la devise ;
+  if (split_type == equal ?) then (oui)
+    :split_equal(amount, ids) ;
+  else (custom)
+    :parts fournies par le client ;
+    :vérifier somme == amount exactement ;
+  endif
+fork again
+  :share_dzd : répartition en DZD ;
+  if (split_type == equal ?) then (oui)
+    :split_equal(amount_dzd, ids) ;
+  else (custom)
+    :allocate(amount_dzd, share_original) - plus fort reste ;
+  endif
+end fork
+
+:Cherger Expense + ExpenseShare[] ;
+:commit ;
+:Σ share_original == amount ET Σ share_dzd == amount_dzd (invariant) ;
+stop
+
+legend right
+  split_equal : divmod en centimes, reste au plus petit user_id.
+  allocate : floor + plus grands restes (égalité -> plus petit user_id).
+  Σ parts = total exact dans les deux devises.
+end legend
+
+@enduml

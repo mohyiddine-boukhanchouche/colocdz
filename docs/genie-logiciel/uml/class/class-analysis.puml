@@ -1,0 +1,128 @@
+@startuml class-analysis
+' Diagramme de classes d'ANALYSE - ColocDZ (modèle métier, QUOI)
+' Sources : docs/SPEC.md §2-§3, backend/app/models/*.py, domain/*
+' Ce diagramme exprime les concepts métier, pas les classes techniques.
+
+title Diagramme de classes d'analyse - ColocDZ (domaine métier)
+
+skinparam classAttributeIconSize 0
+
+class Utilisateur {
+  + username : String
+  + email : String
+  ----
+  s'inscrit / se connecte
+}
+
+class Groupe {
+  + nom : String
+  + description : String
+  + propriétaire : Utilisateur
+  ----
+  regroupe des colocataires
+}
+
+class Adhesion {
+  + joined_at : Date
+  + left_at : Date?   ' NULL = membre actif
+  ----
+  appartenance datée et réversible
+}
+
+class Depense {
+  + description : String
+  + montant : Money
+  + devise : Devise (DZD|EUR|USD)
+  + taux_change : Decimal(18,8)  ' figé à la création
+  + montant_dzd : Money
+  + type_partage : equal | custom
+  + date_depense : Date
+  ----
+  avance de fonds d'un membre
+}
+
+class PartDepense {
+  + part_originale : Money
+  + part_dzd : Money
+  ----
+  quote-part exacte d'un participant
+}
+
+class TauxChange {
+  + base : Devise
+  + cible : DZD
+  + date_taux : Date
+  + date_source : Date
+  + taux : Decimal(18,8)
+  ----
+  cache global (mutualisé entre groupes)
+}
+
+class Reglement {
+  + montant : Money
+  + statut : PENDING | COMPLETED | CANCELLED
+  + date_creation : Date
+  + date_reglement : Date?
+  ----
+  transfert déclaré entre deux membres
+}
+
+class Solde {
+  + montant_dzd : Decimal
+  ----
+  VALEUR CALCULÉE, jamais stockée
+  + = payé - dû + envoyé(COMPLETED) - reçu(COMPLETED)
+}
+
+class TransfertSuggere {
+  + montant : Money
+  ----
+  vue dérivée des soldes (simplification gloutonne)
+  jamais persisté
+}
+
+' --- Associations ---
+Utilisateur "1" -- "0..*" Groupe : crée (created_by)
+Utilisateur "1" -- "0..*" Reglement : est expéditeur de
+Utilisateur "1" -- "0..*" Reglement : est destinataire de
+Utilisateur "1" -- "0..*" Depense : a payé (paid_by)
+Utilisateur "1" -- "0..*" Depense : a enregistré (created_by)
+Utilisateur "1" -- "0..*" PartDepense : participe à
+
+Groupe "1" *-- "1..*" Adhesion : contient
+Utilisateur "1" -- "0..*" Adhesion : possède
+
+Groupe "1" *-- "1..*" Depense : regroupe
+Depense "1" *-- "1..*" PartDepense : se compose de
+
+Groupe "1" *-- "1..*" Reglement : concerne
+
+' --- Stéréotypes / notes ---
+note right of Adhesion
+  Contrainte : un utilisateur n'a qu'UNE adhésion
+  par groupe (réactivable via left_at = NULL).
+  Retrait = left_at renseigné (soft delete).
+end note
+
+note right of Reglement
+  Machine à états : PENDING -> COMPLETED (destinataire),
+  PENDING -> CANCELLED (expéditeur ou destinataire).
+  COMPLETED seul affecte les soldes.
+end note
+
+note right of Solde
+  Somme des soldes d'un groupe = 0,00.
+  Calculé par compute_balances (domain/balances.py).
+end note
+
+note bottom of TauxChange
+  Cache global : (base, DZD, date) unique.
+  Taux figé sur la dépense : jamais recalculé.
+end note
+
+note bottom of TransfertSuggere
+  Produit par simplify_debts : glouton, <= n-1 transferts,
+  PAS garanti minimal (test T9).
+end note
+
+@enduml

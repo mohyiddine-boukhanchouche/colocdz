@@ -1,0 +1,278 @@
+@startuml class-conception
+' Diagramme de classes de CONCEPTION - ColocDZ
+' Détail technique : classes backend/app + frontend prévu.
+' Sources : backend/app/**, SPEC.md. Métier vs technique distingués par stéréotype.
+
+title Diagramme de classes de conception - ColocDZ
+
+skinparam classAttributeIconSize 0
+
+package "api (routes + deps)" {
+  class AuthRoute {
+    + register(payload)
+    + login(form)
+  }
+  class GroupRoute {
+    + create/list/detail
+    + add_member/remove_member
+  }
+  class ExpenseRoute {
+    + create/list/get/delete
+  }
+  class SettlementRoute {
+    + get_balances/get_suggested/list
+    + create/confirm/cancel
+  }
+  class CurrencyRoute {
+    + get_rate(base, date)
+  }
+  class HealthRoute {
+    + health()
+  }
+  class Deps {
+    + get_db()
+    + get_current_user()
+    + get_frankfurter_client()
+  }
+}
+
+package "services" as services {
+  class AuthService {
+    + register_user()
+    + authenticate_user()
+    + get_user_from_token()
+  }
+  class GroupService {
+    + is_active_member()
+    + require_active_member()
+    + require_group_owner()
+    + create/list/get/add_member/remove_member
+  }
+  class ExpenseService {
+    + create_expense()
+    + list_group_expenses()
+    + get_expense()
+    + delete_expense()
+  }
+  class CurrencyService {
+    + get_rate()
+    + get_rate_for_api()
+    + quantize_rate()
+  }
+  class BalanceService {
+    + load_group_balances()
+  }
+  class SettlementService {
+    + get_balances()
+    + get_suggested_settlements()
+    + list_settlements()
+    + create_settlement()
+    + confirm_settlement()
+    + cancel_settlement()
+  }
+}
+
+package "domain (pur)" as domain {
+  class Money {
+    + validate_money()
+    + validate_amount()
+    + to_centimes()
+    + from_centimes()
+  }
+  class Splits {
+    + split_equal(total, ids)
+    + allocate(total, weights)
+  }
+  class Currency {
+    + convert(amount, rate)
+  }
+  class Balances {
+    + compute_balances(expenses, settlements)
+    + simplify_debts(balances)
+  }
+  class ExpenseRecord <<record>> {
+    + paid_by
+    + amount_dzd
+    + shares
+  }
+  class SettlementRecord <<record>> {
+    + from_user_id
+    + to_user_id
+    + amount
+    + status
+  }
+}
+
+package "repositories" as repositories {
+  class UserRepository {
+    + get_by_email/username/id()
+    + add()
+  }
+  class GroupRepository {
+    + get_by_id()
+    + get_for_update() <<verrou FOR UPDATE>>
+    + list_active_*/members
+    + list_expenses_with_shares()
+    + list_active_member_user_ids()
+  }
+  class ExpenseRepository {
+    + get_group_id()
+    + get_by_id_with_shares()
+    + list_by_group_newest_with_shares()
+    + add_expense()/delete_expense()
+  }
+  class RateRepository {
+    + get_by_pair_and_date()
+    + insert_if_absent() <<ON CONFLICT DO NOTHING>>
+  }
+  class SettlementRepository {
+    + get_by_id() <<populate_existing>>
+    + list_by_group()/list_by_group_newest()
+    + add_settlement()
+  }
+}
+
+package "models (ORM)" {
+  class User {
+    + id, username, email
+    + hashed_password
+  }
+  class Group {
+    + id, name, description
+    + created_by
+  }
+  class GroupMember {
+    + id, group_id, user_id
+    + joined_at, left_at
+  }
+  class Expense {
+    + id, group_id, paid_by, created_by
+    + amount, currency, exchange_rate
+    + amount_dzd, split_type, expense_date
+  }
+  class ExpenseShare {
+    + id, expense_id, user_id
+    + share_original, share_dzd
+  }
+  class ExchangeRate {
+    + id, base_currency, target_currency
+    + rate_date, source_date, rate
+  }
+  class Settlement {
+    + id, group_id, from_user_id, to_user_id
+    + amount, status, created_at, settled_at
+  }
+}
+
+package "clients" {
+  class FrankfurterClient {
+    + fetch_rate(base, quote, date)
+  }
+}
+
+package "core" {
+  class Config <<Settings>> {
+    + database_url, jwt_secret
+    + cors_origins, fx_*
+  }
+  class Database {
+    + engine, SessionLocal
+    + get_db()
+  }
+  class Security {
+    + hash_password()/verify_password()
+    + create_access_token()
+    + decode_access_token()
+  }
+  class Dates {
+    + today_algiers()
+  }
+}
+
+package "schemas" {
+  class UserCreate
+  class UserRead
+  class TokenResponse
+  class GroupCreate
+  class GroupRead
+  class GroupDetail
+  class AddMemberRequest
+  class ExpenseCreate
+  class ExpenseRead
+  class ExpenseShareRead
+  class SettlementCreate
+  class SettlementRead
+  class BalanceRead
+  class SuggestedSettlementRead
+  class CurrencyRateRead
+}
+
+' --- Dépendances (utilisent) ---
+AuthRoute ..> AuthService : <<use>>
+GroupRoute ..> GroupService : <<use>>
+ExpenseRoute ..> ExpenseService : <<use>>
+ExpenseRoute ..> CurrencyService : <<use>>
+SettlementRoute ..> SettlementService : <<use>>
+SettlementRoute ..> GroupService : <<use>>
+CurrencyRoute ..> CurrencyService : <<use>>
+Deps ..> Security : <<use>>
+Deps ..> Database : <<use>>
+Deps ..> FrankfurterClient : <<use>>
+
+AuthService ..> UserRepository : <<use>>
+GroupService ..> GroupRepository : <<use>>
+GroupService ..> UserRepository : <<use>>
+GroupService ..> BalanceService : <<use>>
+ExpenseService ..> GroupRepository : <<use>>
+ExpenseService ..> GroupService : <<use>>
+ExpenseService ..> ExpenseRepository : <<use>>
+ExpenseService ..> CurrencyService : <<use>>
+ExpenseService ..> Splits : <<use>>
+ExpenseService ..> Currency : <<use>>
+CurrencyService ..> RateRepository : <<use>>
+CurrencyService ..> FrankfurterClient : <<use>>
+SettlementService ..> GroupRepository : <<use>>
+SettlementService ..> SettlementRepository : <<use>>
+SettlementService ..> BalanceService : <<use>>
+SettlementService ..> Balances : <<use>>
+BalanceService ..> GroupRepository : <<use>>
+BalanceService ..> SettlementRepository : <<use>>
+BalanceService ..> Balances : <<use>>
+AuthService ..> Security : <<use>>
+
+UserRepository ..> User : <<use>>
+GroupRepository ..> Group : <<use>>
+GroupRepository ..> GroupMember : <<use>>
+GroupRepository ..> Expense : <<use>>
+GroupRepository ..> Settlement : <<use>>
+ExpenseRepository ..> Expense : <<use>>
+RateRepository ..> ExchangeRate : <<use>>
+SettlementRepository ..> Settlement : <<use>>
+Expense "1" *-- "1..*" ExpenseShare
+Group "1" *-- "1..*" GroupMember
+GroupMember "*" -- "1" User
+Expense "*" -- "1" User : paid_by / created_by
+ExpenseShare "*" -- "1" User
+Settlement "*" -- "1" Group
+Settlement "*" -- "2" User : from / to
+note bottom of ExchangeRate
+  cache global sans FK : (base_currency, target_currency=DZD,
+  rate_date) unique - mutualisé entre tous les groupes.
+end note
+
+note bottom of domain
+  domain/ n'importe AUCUN package technique :
+  ni FastAPI, ni SQLAlchemy, ni httpx, ni réseau.
+  Seul package sans dépendances sortantes.
+end note
+
+note bottom of services
+  Seule couche autorisée à db.commit() / db.rollback().
+end note
+
+note bottom of repositories
+  flush() permis, commit() interdit.
+  get_for_update = SELECT ... FOR UPDATE (verrou pessimiste).
+end note
+
+@enduml

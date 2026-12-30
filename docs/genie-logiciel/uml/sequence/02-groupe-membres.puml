@@ -1,0 +1,87 @@
+@startuml seq-groupe-membres
+' Création de groupe et gestion des membres - UC-04, UC-06, UC-07
+' Sources : app/api/routes/groups.py, app/services/group_service.py,
+'           app/repositories/group_repository.py, app/services/balance_service.py
+
+title Séquence - Création de groupe et gestion des membres
+
+actor Proprietaire
+actor Membre
+participant "API GroupRoute\n/api/routes/groups.py" as R
+participant "GroupService\n/services/group_service.py" as GS
+participant "GroupRepository\n/repositories/group_repository.py" as GR
+participant "BalanceService\n/services/balance_service.py" as BS
+participant "PostgreSQL\ngroups / group_members / expenses / settlements" as DB
+
+== Création de groupe (UC-04) ==
+Proprietaire -> R : POST /groups {name, description}
+note right of R : get_current_user -> 401 si non authentifié
+R -> GS : create_group(payload, owner_id)
+GS -> GR : add_group(Group created_by=owner)
+GR -> DB : INSERT groups (flush)
+GS -> GR : add_member(GroupMember owner, joined_at=now)
+GR -> DB : INSERT group_members (flush)
+GS -> DB : commit()
+GS --> R : GroupRead
+R --> Proprietaire : 201
+
+== Ajout d'un membre (UC-06) ==
+Proprietaire -> R : POST /groups/{id}/members {email}
+R -> GS : add_member(group_id, email, actor_id)
+GS -> GS : require_group_owner()  ' 403 si non owner
+alt email inconnu
+  GS --> R : UserNotFoundError -> 404
+else déjà membre actif
+  GS --> R : MemberAlreadyActiveError -> 409
+else ancien membre (left_at non NULL)
+  GS -> DB : UPDATE group_members SET left_at=NULL, joined_at=now  ' réactivation même ligne
+  GS -> DB : commit()
+  GS --> R : GroupMemberRead -> 201
+else nouveau membre
+  GS -> DB : INSERT group_members
+  GS -> DB : commit()
+  GS --> R : GroupMemberRead -> 201
+end
+
+== Retrait d'un membre (UC-07) ==
+Proprietaire -> R : DELETE /groups/{id}/members/{user_id}
+R -> GS : remove_member(group_id, target_id, actor_id)
+GS -> GR : get_for_update(group_id)
+GR -> DB : SELECT ... FROM groups WHERE id=? FOR UPDATE
+DB --> GR : Group (ligne verrouillée)
+alt acteur non owner ou non actif
+  GS -> DB : rollback()
+  GS --> R : GroupAccessDeniedError -> 403
+else cible = owner
+  GS -> DB : rollback()
+  GS --> R : MemberRemovalConflictError -> 409 « Cannot remove the group owner »
+else cible non active
+  GS -> DB : rollback()
+  GS --> R : MemberNotFoundError -> 404
+else OK : vérifier solde et PENDING
+  GS -> BS : load_group_balances(group_id)
+  BS -> GR : list_expenses_with_shares(group_id)
+  BS -> DB : SELECT expenses + shares
+  BS -> DB : SELECT settlements
+  BS -> BS : compute_balances()  ' domaine pur
+  BS --> GS : balances, settlements
+  alt balance(cible) != 0
+    GS -> DB : rollback()
+    GS --> R : MemberRemovalConflictError -> 409 « non-zero balance »
+  else règlement PENDING impliquant la cible
+    GS -> DB : rollback()
+    GS --> R : MemberRemovalConflictError -> 409 « pending settlement »
+  else tout est nul
+    GS -> DB : UPDATE group_members SET left_at=now
+    GS -> DB : commit()
+    GS --> R : void -> 204
+  end
+end
+
+note over GR
+  get_for_update = SELECT ... FOR UPDATE sur la ligne groups :
+  sérialise retrait de membre / création et suppression de dépense /
+  création, confirmation et annulation de règlement.
+end note
+
+@enduml

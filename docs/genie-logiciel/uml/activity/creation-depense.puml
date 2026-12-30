@@ -1,0 +1,54 @@
+@startuml activity-creation-depense
+' Diagramme d'activité - Création d'une dépense (UC-08)
+' Sources : app/services/expense_service.py::create_expense
+'           app/schemas/expense.py::ExpenseCreate
+' NOTE : les notes explicatives sont dans activity/README.md
+
+title Activité - Création d'une dépense
+
+start
+:Requête POST /groups/{id}/expenses (payload ExpenseCreate validé par Pydantic) ;
+if (Authentifié ? Bearer JWT valide ?) then (non)
+  :401 Unauthorized ;
+  stop
+endif
+:ExpenseService.create_expense ;
+:Groupe existe ? ;
+if (non) then (non)
+  :404 GroupNotFound ;
+  stop
+endif
+:Acteur membre ACTIF du groupe ? (sans verrou - échec rapide, aucun appel FX) ;
+if (non) then (non)
+  :403 GroupAccessDenied ;
+  stop
+endif
+:Récupérer le taux de change (DEVANT le verrou : DZD=1, cache, sinon Frankfurter) ;
+if (Taux indisponible ?) then (oui)
+  :503 ExchangeRateUnavailable - try again or enter the amount in DZD ;
+  stop
+endif
+:Verrouiller la ligne groupe - SELECT ... FOR UPDATE ;
+:Lister les membres actifs (requête fraîche) ;
+if (Acteur / payeur / participant hors membres actifs ?) then (oui)
+  :rollback -> 403 ou 422 ;
+  stop
+endif
+if (Montant DZD converti dépasse MAX_DZD_AMOUNT ?) then (oui)
+  :422 ExpenseValidationError ;
+  stop
+endif
+:Calculer parts (split_equal ou allocate) en devise et en DZD ;
+:INSERT expenses + expense_shares ;
+:commit() unique ;
+:201 ExpenseRead ;
+stop
+
+legend right
+  Le verrou groupe sérialise : création/suppression de dépense,
+  retrait de membre, création/confirm/annulation de règlement.
+  Le taux FX est résolu AVANT pour ne jamais tenir un verrou
+  pendant un appel HTTP.
+end legend
+
+@enduml

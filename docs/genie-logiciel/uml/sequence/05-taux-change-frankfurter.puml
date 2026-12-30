@@ -1,0 +1,70 @@
+@startuml seq-taux-change
+' Résolution d'un taux de change - UC-17 (+ UC-08 étape 2)
+' Sources : app/api/routes/currencies.py, app/services/currency_service.py,
+'           app/repositories/rate_repository.py, app/clients/frankfurter.py
+
+title Séquence - Conversion de devise et récupération du taux externe
+
+actor Membre
+participant "CurrencyRoute\n/api/routes/currencies.py" as R
+participant "CurrencyService\n/services/currency_service.py" as CS
+participant "RateRepository\n/repositories/rate_repository.py" as RR
+participant "FrankfurterClient\n/clients/frankfurter.py" as FX
+participant "API Frankfurter v2\napi.frankfurter.dev" as EXT
+participant "PostgreSQL\nexchange_rates" as DB
+
+Membre -> R : GET /currencies/rates?base=EUR&date=2026-12-29
+note right of R : get_current_user -> 401
+R -> CS : get_rate_for_api(db, base, rate_date, client)
+
+CS -> CS : base = strip+upper ; doit être DZD|EUR|USD
+alt devise non supportée
+  CS --> R : UnsupportedCurrencyError -> 422
+end
+alt date > aujourd'hui (Africa/Algiers)
+  CS --> R : FutureRateDateError -> 422  ' AVANT cache et HTTP
+end
+
+CS -> CS : get_rate(db, base, "DZD", rate_date)
+alt base == DZD
+  CS --> R : rate = 1.00000000  ' aucun appel, aucun cache
+else base != DZD
+  CS -> RR : get_by_pair_and_date(base, "DZD", rate_date)
+  RR -> DB : SELECT exchange_rates WHERE base/target/date
+  alt cache HIT
+    DB --> RR : ExchangeRate
+    RR --> CS : taux stocké
+    CS -> CS : quantize_rate(taux)  ' 8 décimales HALF_UP
+  else cache MISS
+    CS -> FX : fetch_rate(base, "DZD", rate_date)
+    FX -> EXT : GET /rate/{BASE}/DZD?date=YYYY-MM-DD[&providers=...]
+    note right of EXT : timeout = FX_TIMEOUT_SECONDS (5s)
+    alt timeout / non-200 / JSON malformé / paire ou taux invalide
+      EXT --> FX : erreur / corps inattendu
+      FX --> CS : FrankfurterError
+      CS --> R : ExchangeRateUnavailableError -> 503
+      note right of CS
+        « Exchange rate unavailable, try again or enter the amount in DZD »
+        JAMAIS de taux deviné, rien d'écrit.
+      end note
+    else réponse valide {date,base,quote,rate}
+      EXT --> FX : JSON (parse_float=Decimal)
+      FX -> FX : valider base/quote/date/rate>0
+      FX --> CS : FetchedRate
+      CS -> CS : quantize_rate(rate) -> 8 décimales HALF_UP
+      CS -> RR : insert_if_absent(...)
+      RR -> DB : INSERT ... ON CONFLICT DO NOTHING
+      CS --> R : RateQuote
+    end
+  end
+  CS -> DB : commit()  ' get_rate_for_api commit après résolution (no-op si rien inséré)
+  CS --> R : CurrencyRateRead {date, base, quote, rate, rate_date, source_date}
+end
+R --> Membre : 200
+
+note over CS
+  Le taux quantifié est à la fois stocké et utilisé pour convert() :
+  exchange_rate enregistré = taux appliqué (traçabilité).
+end note
+
+@enduml

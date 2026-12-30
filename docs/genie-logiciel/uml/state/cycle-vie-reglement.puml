@@ -1,0 +1,47 @@
+@startuml state-reglement
+' Diagramme d'états-transitions - Cycle de vie d'un règlement
+' Sources : SPEC.md §5 (state machine), app/models/settlement.py (CHECK),
+'           app/services/settlement_service.py (confirm/cancel)
+' STRICT : seules les transitions PENDING->COMPLETED et PENDING->CANCELLED
+'          sont autorisées. Aucune autre transition n'existe.
+
+title Diagramme d'états-transitions - Settlement (règlement)
+
+[*] --> PENDING : POST /settlements (create_settlement, commit)
+
+state PENDING
+note right of PENDING
+  entry : status='PENDING', settled_at=NULL
+  N'affecte PAS les soldes.
+  Compte dans pending_out / pending_in
+  pour la limite de création d'un règlement.
+end note
+
+state COMPLETED
+note right of COMPLETED
+  entry : settled_at = now (confirm_settlement)
+  Seul état qui affecte les soldes :
+  balance(from) += amount ; balance(to) -= amount.
+end note
+
+state CANCELLED
+note right of CANCELLED
+  entry : settled_at reste NULL
+  Hors soldes ET hors pending_out/pending_in :
+  libère la limite disponible.
+end note
+
+PENDING --> COMPLETED : POST /settlements/{id}/confirm\n[destinataire uniquement, status=PENDING]
+PENDING --> CANCELLED : POST /settlements/{id}/cancel\n[expéditeur ou destinataire, status=PENDING]
+
+COMPLETED --> [*]
+CANCELLED --> [*]
+
+note bottom of PENDING
+  Gardes (permission 403 vérifiée AVANT statut 409) :
+  - confirm : acteur doit être to_user_id (destinataire)
+  - cancel  : acteur doit être from_user_id ou to_user_id
+  Toute transition depuis COMPLETED ou CANCELLED -> 409.
+end note
+
+@enduml

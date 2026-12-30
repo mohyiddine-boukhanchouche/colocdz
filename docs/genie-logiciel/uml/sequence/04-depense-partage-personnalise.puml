@@ -1,0 +1,67 @@
+@startuml seq-depense-custom
+' Création d'une dépense en partage personnalisé
+' Différences avec le partage égal : parts fournies par le client,
+' validation somme exacte, share_dzd via allocate (largest remainder).
+' Sources : app/schemas/expense.py (ExpenseCreate), app/services/expense_service.py,
+'           app/domain/splits.py::allocate
+
+title Séquence - Création d'une dépense (partage personnalisé)
+
+actor Membre
+participant "ExpenseRoute\n/api/routes/expenses.py" as R
+participant "ExpenseService\n/services/expense_service.py" as ES
+participant "GroupService / GroupRepository" as GS
+participant "CurrencyService\n/services/currency_service.py" as CS
+participant "Domain\nallocate / convert" as D
+participant "ExpenseRepository\n/repositories/expense_repository.py" as ER
+participant "PostgreSQL" as DB
+
+Membre -> R : POST /groups/{id}/expenses {description:"Courses", amount:"3000.00", currency:"DZD", paid_by:1, split_type:"custom", participants:[{user_id:1,amount:"500.00"},{user_id:2,amount:"1000.00"},{user_id:3,amount:"1500.00"}]}
+
+note right of R
+  Validation ExpenseCreate (Pydantic, mode="before" montants = chaînes) :
+  - amount > 0, <= 2 décimales, chaîne décimale (int/float rejetés)
+  - >= 1 participant, pas de doublon user_id
+  - split_type=custom : chaque participant a un amount > 0
+  - somme des parts == amount EXACTEMENT sinon 422
+  - paid_by / participants doivent être ids valides (Id 1..2^31-1)
+  - expense_date <= aujourd'hui (Africa/Algiers)
+  Violation -> 422, rien n'est exécuté.
+end note
+
+R -> ES : create_expense(group_id, payload, actor_id, client)
+ES -> GS : is_active_member() sans verrou  ' 403 avant tout appel FX
+ES -> CS : get_rate(currency, expense_date, client)
+CS --> ES : RateQuote  ' DZD -> 1 ; sinon cache puis Frankfurter
+ES -> GS : get_for_update() + list_active_member_user_ids()
+note right of GS
+  SELECT ... FOR UPDATE sur groups ;
+  re-contrôle actor / paid_by / participants -> 403/422
+end note
+
+alt validation métier OK
+  ES -> D : convert(amount, rate) -> amount_dzd
+  ES -> D : allocate(amount_dzd, share_original)
+  note right of D
+    allocate = largest remainder en centimes :
+    chaque part = floor(quote-part exacte), les centimes
+    restants aux plus grands restes (égalité -> plus petit user_id).
+    Σ share_dzd = amount_dzd exactement.
+  end note
+  ES -> ER : add_expense(Expense + shares[])
+  ER -> DB : INSERT expenses + expense_shares
+  ES -> DB : commit()
+  ES --> R : ExpenseRead {shares:[{user_id,share_original,share_dzd}]}
+  R --> Membre : 201
+else part d'un non-membre actif
+  ES -> DB : rollback()
+  ES --> R : ExpenseValidationError -> 422
+end
+
+note over ES
+  Différence clé avec equal : share_original = saisie client (validée),
+  share_dzd = allocation proportionnelle du total DZD.
+  Le payeur n'est pas obligé d'être participant.
+end note
+
+@enduml

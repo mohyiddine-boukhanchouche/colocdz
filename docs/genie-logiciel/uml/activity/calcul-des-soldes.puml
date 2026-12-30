@@ -1,0 +1,36 @@
+@startuml activity-soldes
+' Diagramme d'activité - Calcul des soldes
+' Sources : app/domain/balances.py::compute_balances,
+'           app/services/balance_service.py::load_group_balances
+
+title Activité - Calcul des soldes par membre
+
+start
+:Charge dépenses + parts (share_dzd) et règlements du groupe ;
+:Pour chaque dépense : vérifier Σ share_dzd == amount_dzd ;
+if (incohérence ?) then (oui)
+  :ValueError (données corrompues) ;
+  stop
+endif
+:balance(paid_by) += amount_dzd ;
+:Pour chaque part : balance(user) -= share_dzd ;
+:Pour chaque règlement : status == COMPLETED ? ;
+if (COMPLETED) then (oui)
+  :balance(from) += amount ;
+  :balance(to)   -= amount ;
+else (PENDING / CANCELLED)
+  :ignoré - n'affecte pas les soldes ;
+endif
+:Répéter pour tous les règlements ;
+:Σ balances == 0,00 (invariant) ;
+:Soldes par user_id -> API (chaînes décimales) ;
+stop
+
+legend right
+  PENDING = promesse non débitée ; CANCELLED = sans effet.
+  Seul COMPLETED déplace l'argent.
+  Toutes les valeurs en DZD (share_dzd) : la devise
+  d'origine n'entre jamais dans les soldes.
+end legend
+
+@enduml
