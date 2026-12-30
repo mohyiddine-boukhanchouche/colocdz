@@ -1,0 +1,71 @@
+@startuml seq-depense-egale
+' Création d'une dépense en partage égal (devise DZD -> pas d'appel FX)
+' Sources : app/api/routes/expenses.py, app/services/expense_service.py,
+'           app/services/currency_service.py, app/domain/{splits,currency}.py,
+'           app/repositories/{group,expense,rate}_repository.py
+
+title Séquence - Création d'une dépense (partage égal, DZD)
+
+actor Membre
+participant "ExpenseRoute\n/api/routes/expenses.py" as R
+participant "ExpenseService\n/services/expense_service.py" as ES
+participant "GroupService\n/services/group_service.py" as GS
+participant "CurrencyService\n/services/currency_service.py" as CS
+participant "GroupRepository\n/repositories/group_repository.py" as GR
+participant "ExpenseRepository\n/repositories/expense_repository.py" as ER
+participant "Domain\nsplit_equal / convert" as D
+participant "PostgreSQL" as DB
+
+Membre -> R : POST /groups/{id}/expenses {amount:"3000.00", currency:"DZD", paid_by, split_type:"equal", participants:[...]}
+note right of R : get_current_user -> 401 ; ExpenseCreate (Pydantic) -> 422
+R -> ES : create_expense(group_id, payload, actor_id, client)
+
+== 1. Contrôle d'adhésion SANS verrou ==
+ES -> GR : get_by_id(group_id)
+GR -> DB : SELECT groups
+alt groupe inexistant -> GroupNotFoundError -> 404
+else
+  ES -> GS : is_active_member(group_id, actor)
+  GS -> GR : get_active_member()
+  GR -> DB : SELECT group_members WHERE left_at IS NULL
+  alt acteur non membre actif -> GroupAccessDeniedError -> 403 (sans appel HTTP)
+  else OK
+
+== 2. Résolution du taux HORS verrou ==
+    ES -> CS : get_rate("DZD", expense_date, client)
+    CS -> CS : base == "DZD" -> rate = 1.00000000  ' court-circuit, aucun HTTP
+    CS --> ES : RateQuote(rate=1)
+
+== 3. Verrou + re-contrôles ==
+    ES -> GR : get_for_update(group_id)
+    GR -> DB : SELECT ... FROM groups WHERE id=? FOR UPDATE
+    ES -> GR : list_active_member_user_ids(group_id)
+    GR -> DB : SELECT user_id FROM group_members WHERE left_at IS NULL
+    alt acteur / payeur / participant non actif
+      ES -> DB : rollback() -> 403 ou 422
+    else tous actifs
+
+== 4. Calcul domaine ==
+      ES -> D : convert(amount, rate) -> amount_dzd  ' HALF_UP, Decimal
+      ES -> D : split_equal(amount, ids) -> share_original
+      ES -> D : split_equal(amount_dzd, ids) -> share_dzd
+      note right of D : parts en centimes entiers ; Σ parts = total exact
+
+== 5. Écriture atomique ==
+      ES -> ER : add_expense(Expense + ExpenseShare[])
+      ER -> DB : INSERT expenses + expense_shares (flush)
+      ES -> DB : commit()
+      ES -> ER : get_by_id_with_shares(expense.id)
+      ER --> ES : Expense
+      ES --> R : ExpenseRead
+      R --> Membre : 201
+    end
+  end
+end
+
+note over ES
+  custom : share_original = montants client (somme exacte exigée par
+  ExpenseCreate), share_dzd = allocate(amount_dzd, share_original).
+end note
+
+@enduml

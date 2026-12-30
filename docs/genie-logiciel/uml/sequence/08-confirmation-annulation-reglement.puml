@@ -1,0 +1,62 @@
+@startuml seq-confirmation-annulation
+' Confirmation et annulation d'un règlement - UC-15, UC-16
+' Sources : app/services/settlement_service.py
+' (_load_locked_settlement, confirm_settlement, cancel_settlement)
+
+title Séquences - Confirmation et annulation d'un règlement
+
+actor Destinataire as to_user
+actor Expediteur as from_user
+participant "SettlementRoute\n/api/routes/settlements.py" as R
+participant "SettlementService\n/services/settlement_service.py" as SS
+participant "GroupRepository\n/repositories/group_repository.py" as GR
+participant "SettlementRepository\n/repositories/settlement_repository.py" as SR
+participant "PostgreSQL" as DB
+
+== Confirm (POST /settlements/{id}/confirm) - UC-15 ==
+to_user -> R : POST /settlements/{id}/confirm
+R -> SS : confirm_settlement(settlement_id, actor_id)
+SS -> SR : get_by_id(settlement_id)  ' populate_existing
+SR -> DB : SELECT settlements
+alt inexistant -> rollback -> SettlementNotFoundError -> 404
+else trouvé
+  SS -> GR : get_for_update(settlement.group_id)
+  GR -> DB : SELECT ... FROM groups ... FOR UPDATE
+  SS -> SR : get_by_id(settlement_id)  ' RELECTURE post-verrou
+  note right of SR
+    populate_existing=True : force la relecture de l'état
+    commité (ex. COMPLETED par une confirmation concurrente).
+  end note
+  alt acteur non membre actif -> rollback -> 403
+  else to_user_id != acteur -> rollback -> 403 « Only the receiver »
+  else status != PENDING -> rollback -> 409
+  else PENDING
+    SS -> DB : UPDATE settlements SET status='COMPLETED', settled_at=now
+    SS -> DB : commit()
+    SS --> R : SettlementRead
+    R --> to_user : 200 (entre dans les soldes)
+  end
+end
+
+== Annuler (POST /settlements/{id}/cancel) - UC-16 ==
+from_user -> R : POST /settlements/{id}/cancel
+R -> SS : cancel_settlement(settlement_id, actor_id)
+SS -> SR : get_by_id() -> GR : get_for_update() -> SR : get_by_id()
+note right of SS : mêmes verrous et relecture que confirm
+alt acteur non membre actif -> 403
+else acteur ni from ni to -> 403
+else status != PENDING -> 409
+else PENDING
+  SS -> DB : UPDATE settlements SET status='CANCELLED'  ' settled_at reste NULL
+  SS -> DB : commit()
+  SS --> R : SettlementRead
+  R --> from_user : 200
+end
+
+note over SS
+  Ordre des contrôles : permission (403) AVANT statut (409)
+  pour ne pas révéler l'état interne à un non-autorisé.
+  Machine à états : PENDING -> COMPLETED | CANCELLED, rien d'autre.
+end note
+
+@enduml

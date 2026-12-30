@@ -1,0 +1,106 @@
+@startuml packages-backend
+' Diagramme de paquets - Organisation backend/app
+' Sources : arborescence backend/app, AGENTS.md (architecture),
+'           dépendances d'import réelles (audit GL)
+
+title Diagramme de paquets - Backend ColocDZ (dépendances réelles)
+
+package "frontend (prévu, non implémenté)" as frontend {
+  package "React SPA src" {
+    [App.jsx squelette]
+  }
+}
+
+package "backend.app" {
+  package api {
+    [routes: health, auth, users, groups, expenses, settlements, currencies]
+    [deps.py]
+  }
+  package services {
+    [auth_service]
+    [group_service]
+    [expense_service]
+    [currency_service]
+    [balance_service]
+    [settlement_service]
+  }
+  package repositories {
+    [user_repository]
+    [group_repository]
+    [expense_repository]
+    [rate_repository]
+    [settlement_repository]
+  }
+  package domain {
+    [money.py]
+    [splits.py]
+    [currency.py]
+    [balances.py]
+  }
+  package models {
+    [models: User, Group, GroupMember, Expense, ExpenseShare, ExchangeRate, Settlement]
+  }
+  package schemas {
+    [schemas: user, group, expense, settlement, currency, common]
+  }
+  package clients {
+    [frankfurter.py]
+  }
+  package core {
+    [config.py]
+    [database.py]
+    [security.py]
+    [dates.py]
+  }
+  package tests {
+    [test_domain.py]
+    [test_auth.py]
+    [test_groups.py]
+    [test_expenses.py]
+    [test_settlements.py]
+    [test_frankfurter.py]
+    [test_config.py]
+    [test_health.py]
+    [test_conftest.py]
+    [conftest.py]
+  }
+
+  [main.py] ..> api : <<use>>
+  api ..> services : <<use>>
+  api ..> core : <<use>>
+  services ..> repositories : <<use>>
+  services ..> domain : <<use>>
+  services ..> clients : <<use>>
+  services ..> core : <<use>>
+  services ..> schemas : <<use>>
+  services ..> models : <<use>>
+  repositories ..> models : <<use>>
+  schemas ..> domain : <<use>>
+  clients ..> core : <<use>>
+  tests ..> api : <<use>>
+  tests ..> services : <<use>>
+  tests ..> domain : <<use>>
+  tests ..> models : <<use>>
+}
+
+note bottom of domain
+  domain/ = FEUILLE PURE : aucun import FastAPI,
+  SQLAlchemy, httpx ou réseau. Testable sans base.
+end note
+
+note bottom of services
+  Seule couche autorisée à db.commit()/rollback().
+  balance_service = adaptateur DB -> records domaine.
+end note
+
+note bottom of repositories
+  flush() permis, commit() INTERDIT.
+  get_for_update / populate_existing pour la concurrence.
+end note
+
+note bottom of frontend
+  Prévu par SPEC §9 (router, Zustand, pages, wrapper API)
+  mais NON implémenté : squelette statique App.jsx.
+end note
+
+@enduml

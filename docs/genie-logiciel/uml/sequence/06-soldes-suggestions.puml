@@ -1,0 +1,67 @@
+@startuml seq-soldes-suggestions
+' Consultation des soldes et des suggestions - UC-11, UC-12, UC-13
+' Sources : app/api/routes/settlements.py, app/services/settlement_service.py,
+'           app/services/balance_service.py, app/domain/balances.py
+
+title Séquence - Soldes et suggestions de remboursement
+
+actor Membre
+participant "SettlementRoute\n/api/routes/settlements.py" as R
+participant "SettlementService\n/services/settlement_service.py" as SS
+participant "GroupService\n/services/group_service.py" as GS
+participant "BalanceService\n/services/balance_service.py" as BS
+participant "GroupRepository / SettlementRepository" as REP
+participant "Domain\ncompute_balances / simplify_debts" as D
+participant "PostgreSQL" as DB
+
+== GET /groups/{id}/balances (UC-11) ==
+Membre -> R : GET /groups/{id}/balances
+R -> SS : get_balances(group_id, actor_id)
+SS -> GS : require_active_member()  ' 404 groupe / 403 non-membre
+GS -> DB : SELECT groups + group_members
+SS -> REP : list_active_members_with_user(group_id)
+REP -> DB : SELECT group_members + users (selectinload)
+SS -> BS : load_group_balances(group_id)
+BS -> REP : list_expenses_with_shares(group_id)
+REP -> DB : SELECT expenses + expense_shares
+BS -> REP : list_by_group(group_id)  ' settlements
+REP -> DB : SELECT settlements
+BS -> D : compute_balances(ExpenseRecord[], SettlementRecord[])
+note right of D
+  balance(u) = paid_dzd - owed_dzd
+             + sent_completed - received_completed
+  Seuls les COMPLETED comptent ; Σ balances = 0.
+end note
+D --> BS : {user_id: balance}
+BS --> SS : balances
+SS --> R : BalanceRead[] {user_id, username, balance}
+R --> Membre : 200
+
+== GET /groups/{id}/settlements/suggested (UC-12) ==
+Membre -> R : GET /groups/{id}/settlements/suggested
+R -> SS : get_suggested_settlements(group_id, actor_id)
+SS -> GS : require_active_member()
+SS -> BS : load_group_balances(group_id)  ' mêmes lectures
+BS -> D : compute_balances()
+D --> BS : balances
+SS -> D : simplify_debts(active_balances)
+note right of D
+  Glouton : plus grand débiteur <-> plus grand créditeur,
+  <= n-1 transferts, NON minimal (test T9).
+  Calculé à la volée : JAMAIS persisté.
+end note
+D --> SS : [(debtor, creditor, amount)]
+SS --> R : SuggestedSettlementRead[]
+R --> Membre : 200
+
+== GET /groups/{id}/settlements (UC-13) ==
+Membre -> R : GET /groups/{id}/settlements
+R -> SS : list_settlements(group_id, actor_id)
+SS -> GS : require_active_member()
+SS -> REP : list_by_group_newest(group_id)
+REP -> DB : SELECT settlements ORDER BY created_at DESC, id DESC
+REP --> SS : Settlement[]
+SS --> R : SettlementRead[] {id, from, to, amount, status, created_at, settled_at}
+R --> Membre : 200
+
+@enduml

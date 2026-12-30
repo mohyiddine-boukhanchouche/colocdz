@@ -1,0 +1,134 @@
+@startuml dcu-systeme
+' Diagramme de cas d'utilisation - ColocDZ
+' Sources : docs/SPEC.md §4-§5, backend/app/api/routes/*.py
+' Statuts : UC backend = implémenté+testé ; UC marqués « frontend » = spécifié non implémenté.
+
+title Diagramme de cas d'utilisation - ColocDZ
+
+left to right direction
+
+skinparam packageStyle rectangle
+skinparam actor {
+  BackgroundColor<<visiteur>> #LightYellow
+  BackgroundColor<<utilisateur>> #LightBlue
+  BackgroundColor<<externe>> #LightGreen
+}
+
+actor "Visiteur" as visiteur <<visiteur>>
+actor "Utilisateur" as user <<utilisateur>>
+actor "Propriétaire de groupe" as owner <<utilisateur>>
+actor "API Frankfurter (taux de change)" as fx <<externe>>
+actor "Supervision (healthcheck)" as sup <<externe>>
+
+owner --|> user : est un
+
+rectangle "ColocDZ" {
+
+  ' --- Authentification ---
+  usecase "S'inscrire" as uc_register
+  usecase "Se connecter (JWT)" as uc_login
+  usecase "Consulter son profil" as uc_me
+  usecase "S'authentifier (Bearer JWT)" as uc_auth <<include>>
+
+  ' --- Groupes et membres ---
+  usecase "Créer un groupe" as uc_group_create
+  usecase "Lister mes groupes" as uc_group_list
+  usecase "Consulter un groupe (membres)" as uc_group_detail
+  usecase "Ajouter un membre" as uc_member_add
+  usecase "Retirer un membre" as uc_member_remove
+
+  ' --- Dépenses ---
+  usecase "Créer une dépense (equal/custom, DZD/EUR/USD)" as uc_expense_create
+  usecase "Lister les dépenses du groupe" as uc_expense_list
+  usecase "Consulter une dépense" as uc_expense_get
+  usecase "Supprimer une dépense" as uc_expense_delete
+
+  ' --- Soldes et règlements ---
+  usecase "Consulter les soldes" as uc_balances
+  usecase "Consulter les suggestions de remboursement" as uc_suggested
+  usecase "Consulter les règlements" as uc_settle_list
+  usecase "Enregistrer un règlement (PENDING)" as uc_settle_create
+  usecase "Confirmer un règlement" as uc_settle_confirm
+  usecase "Annuler un règlement" as uc_settle_cancel
+
+  ' --- Devises et santé ---
+  usecase "Consulter un taux de change" as uc_rate
+  usecase "Health check" as uc_health
+
+  ' --- Frontend spécifié, non implémenté (SPEC §9) ---
+  note bottom of uc_register
+    Les cas d'utilisation « interface » (pages Login, Register,
+    Dashboard, Group, Balances, wrapper API, formulaire custom)
+    sont spécifiés mais NON implémentés : le frontend est un
+    squelette statique (frontend/src/App.jsx).
+  end note
+}
+
+' --- Associations acteurs ---
+visiteur --> uc_register
+visiteur --> uc_login
+sup --> uc_health
+
+user --> uc_me
+user --> uc_group_create
+user --> uc_group_list
+user --> uc_group_detail
+user --> uc_expense_create
+user --> uc_expense_list
+user --> uc_expense_get
+user --> uc_expense_delete
+user --> uc_balances
+user --> uc_suggested
+user --> uc_settle_list
+user --> uc_settle_create
+user --> uc_settle_cancel
+user --> uc_rate
+
+owner --> uc_member_add
+owner --> uc_member_remove
+owner --> uc_expense_delete : peut aussi (owner)
+user --> uc_settle_confirm : si destinataire
+
+' --- Acteur secondaire ---
+uc_expense_create ..> fx : si devise != DZD et cache absent
+uc_rate ..> fx : si cache absent
+
+' --- Includes justifiés ---
+uc_me --> uc_auth : <<include>>
+uc_group_list --> uc_auth : <<include>>
+uc_group_detail --> uc_auth : <<include>>
+uc_member_add --> uc_auth : <<include>>
+uc_member_remove --> uc_auth : <<include>>
+uc_expense_create --> uc_auth : <<include>>
+uc_expense_list --> uc_auth : <<include>>
+uc_expense_get --> uc_auth : <<include>>
+uc_expense_delete --> uc_auth : <<include>>
+uc_balances --> uc_auth : <<include>>
+uc_suggested --> uc_auth : <<include>>
+uc_settle_list --> uc_auth : <<include>>
+uc_settle_create --> uc_auth : <<include>>
+uc_settle_confirm --> uc_auth : <<include>>
+uc_settle_cancel --> uc_auth : <<include>>
+uc_rate --> uc_auth : <<include>>
+uc_suggested --> uc_balances : <<include>> (soldes requis pour suggérer)
+
+' --- Extends justifiés ---
+uc_expense_create <.. uc_rate : <<extend>> "indisponibilité FX -> 503"
+uc_rate <.. uc_rate : <<extend>> "date future / devise non supportée -> 422"
+
+note right of uc_member_remove
+  409 si : cible = owner, solde != 0,
+  ou règlement PENDING impliquant la cible.
+end note
+
+note bottom of uc_settle_confirm
+  Seul le destinataire (to_user) peut confirmer.
+  Permission vérifiée (403) AVANT le statut (409).
+end note
+
+note bottom of uc_settle_create
+  409 si amount > min(-balance[from]-pending_out[from],
+  balance[to]-pending_in[to]).
+end note
+
+@enduml

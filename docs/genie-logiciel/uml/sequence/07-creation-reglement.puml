@@ -1,0 +1,54 @@
+@startuml seq-reglement
+' Création d'un règlement (PENDING) - UC-14
+' Sources : app/api/routes/settlements.py, app/services/settlement_service.py
+
+title Séquence - Création d'un règlement (PENDING)
+
+actor Payer as from_user
+participant "SettlementRoute\n/api/routes/settlements.py" as R
+participant "SettlementService\n/services/settlement_service.py" as SS
+participant "GroupRepository\n/repositories/group_repository.py" as GR
+participant "SettlementRepository\n/repositories/settlement_repository.py" as SR
+participant "BalanceService + Domain" as BS
+participant "PostgreSQL" as DB
+
+from_user -> R : POST /settlements {group_id, from_user_id, to_user_id, amount:"2333.33"}
+note right of R
+  get_current_user -> 401 ;
+  SettlementCreate : amount chaîne décimale >0, from != to, ids bornés -> 422
+end note
+R -> SS : create_settlement(payload, actor_id)
+
+SS -> GR : get_for_update(group_id)
+GR -> DB : SELECT ... FROM groups WHERE id=? FOR UPDATE
+alt groupe inexistant -> 404
+else verrou acquis
+  SS -> GR : list_active_member_user_ids(group_id)
+  alt acteur non membre actif -> 403
+  else from/to non membres actifs -> 422
+  else acteur ni from ni to -> 403 « Only the sender or receiver »
+  else acteur = partie prenante
+    SS -> BS : load_group_balances(group_id)
+    BS -> DB : SELECT expenses+shares, settlements
+    BS -> BS : compute_balances() -> balances
+    SS -> SS : pending_out/pending_in sur PENDING seuls
+    SS -> SS : limit = min(-balance[from]-pending_out[from], balance[to]-pending_in[to])
+    alt amount > limit
+      SS -> DB : rollback()
+      SS --> R : SettlementLimitExceededError -> 409
+    else amount <= limit
+      SS -> SR : add_settlement(Settlement status=PENDING)
+      SR -> DB : INSERT settlements (flush)
+      SS -> DB : commit()
+      SS --> R : SettlementRead
+      R --> from_user : 201 (PENDING : n'affecte PAS les soldes)
+    end
+  end
+end
+
+note over SS
+  Verrou groupe AVANT lecture soldes/PENDING : deux créations
+  concurrentes sont sérialisées ; la seconde relit l'état commité.
+end note
+
+@enduml

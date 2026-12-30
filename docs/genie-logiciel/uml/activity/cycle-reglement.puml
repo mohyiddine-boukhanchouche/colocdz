@@ -1,0 +1,66 @@
+@startuml activity-reglement
+' Diagramme d'activité - Création et cycle d'un règlement
+' Sources : app/services/settlement_service.py
+
+title Activité - Création et traitement d'un règlement
+
+start
+:POST /settlements {group_id, from, to, amount} ;
+:Validation schéma : amount chaîne décimale >0, from != to ;
+if (invalide ?) then (oui)
+  :422 ;
+  stop
+endif
+:Verrouiller la ligne groupe (FOR UPDATE) ;
+if (acteur non membre actif ?) then (oui)
+  :rollback -> 403 ;
+  stop
+endif
+if (from/to non membres actifs ?) then (oui)
+  :rollback -> 422 ;
+  stop
+endif
+if (acteur ni from ni to ?) then (oui)
+  :rollback -> 403 ;
+  stop
+endif
+:Calculer soldes + totaux PENDING ;
+:limit = min(-balance[from]-pending_out[from], balance[to]-pending_in[to]) ;
+if (amount > limit ?) then (oui)
+  :rollback -> 409 exceeds available balance ;
+  stop
+endif
+:INSERT settlement status=PENDING ;
+:commit -> 201 ;
+
+:En attente de confirmation humaine ;
+:PENDING n'affecte pas les soldes ;
+
+if (destinataire confirme ?) then (oui)
+  :verrou groupe + relecture populate_existing ;
+  if (acteur = to_user ET status=PENDING ?) then (oui)
+    :status=COMPLETED, settled_at=now ;
+    :commit -> 200 ;
+    :entre dans les soldes (+sent -reçu) ;
+  else (non)
+    :403 (permission) ou 409 (déjà traité) ;
+  endif
+else (expéditeur ou destinataire annule ?)
+  :verrou groupe + relecture populate_existing ;
+  if (acteur partie prenante ET status=PENDING ?) then (oui)
+    :status=CANCELLED ;
+    :commit -> 200 ;
+    :hors soldes et hors limite PENDING ;
+  else (non)
+    :403 ou 409 ;
+  endif
+endif
+stop
+
+legend right
+  Une suggestion de remboursement n'est JAMAIS auto-complétée :
+  seul un règlement créé explicitement par un utilisateur
+  existe en base (PENDING -> COMPLETED | CANCELLED).
+end legend
+
+@enduml

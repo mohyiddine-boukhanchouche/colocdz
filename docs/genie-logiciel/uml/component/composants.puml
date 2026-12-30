@@ -1,0 +1,83 @@
+@startuml composants
+' Diagramme de composants - ColocDZ
+' Composants LOGIQUES (pas des instances de déploiement).
+' Sources : backend/app/**, frontend/src/App.jsx, docker-compose.yml
+' Interfaces fournies/requises modélisées par éléments interface + dépendances.
+
+title Diagramme de composants - ColocDZ
+
+skinparam componentStyle rectangle
+
+package "Navigateur (client)" {
+  component "SPA React\n(frontend/src)" as SPA <<prévu, non implémenté>>
+}
+
+package "Backend FastAPI (backend/app)" {
+  component "API Routes\napi/routes + deps" as API
+  component "Services métier\napp/services" as SVC
+  component "Domaine pur\napp/domain" as DOM
+  component "Repositories + Models\napp/repositories + models" as REP
+  component "Client FX\napp/clients/frankfurter" as FXC
+  component "Core\nconfig/database/security/dates" as CORE
+}
+
+component "PostgreSQL 16" as PG
+component "API Frankfurter v2" as FXAPI
+
+' --- Interfaces (éléments 제공és / requis) ---
+interface "REST JSON + Bearer JWT\n/auth /groups /expenses\n/settlements /currencies /health" as REST
+interface "session DB / get_db" as DBI
+interface "utilisateur courant JWT" as USR
+interface "client Frankfurter" as FXI
+interface "opérations métier + commit" as MOP
+interface "requêtes DB (select, flush)" as RQP
+interface "fonctions domaine pures" as DMP
+interface "accès données ORM" as ORM_I
+interface "connexion PostgreSQL" as PGI
+interface "HTTP externe (httpx)" as HTTPI
+interface "config / engine / JWT / dates" as CFG
+
+' --- Fournies / requises ---
+SPA ..> REST : requiert (prévu)
+API ..> REST : fournit
+API ..> DBI : requiert
+API ..> USR : requiert
+API ..> FXI : requiert (create_expense, rates)
+API ..> MOP : requiert
+SVC ..> MOP : fournit
+SVC ..> RQP : requiert
+SVC ..> DMP : requiert
+SVC ..> FXI : requiert
+REP ..> RQP : fournit
+REP ..> ORM_I : fournit
+REP ..> PGI : requiert
+DOM ..> DMP : fournit
+FXC ..> HTTPI : requiert
+CORE ..> DBI : fournit
+CORE ..> USR : fournit
+CORE ..> CFG : fournit
+PGI ..> PG : TCP 127.0.0.1:5433
+HTTPI ..> FXAPI : HTTPS /rate/{B}/DZD
+
+note bottom of SPA
+  SPEC §9 : pages Login/Register/Dashboard/Group/Balances,
+  wrapper API unique, états loading/empty/error.
+  ÉTAT RÉEL : squelette statique, aucune interface fournie.
+end note
+
+note bottom of DOM
+  domain/ : fonctions pures sans I/O - ni FastAPI,
+  ni SQLAlchemy, ni réseau.
+end note
+
+note bottom of SVC
+  Seule couche autorisée à commit()/rollback() ;
+  détient les règles métier et l'autorisation.
+end note
+
+note bottom of REP
+  SELECT ... FOR UPDATE (verrou groupe) et
+  populate_existing=True pour la concurrence.
+end note
+
+@enduml

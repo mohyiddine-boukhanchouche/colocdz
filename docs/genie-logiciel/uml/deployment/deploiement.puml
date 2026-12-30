@@ -1,0 +1,68 @@
+@startuml deploiement
+' Diagramme de déploiement - environnement de DÉVELOPPEMENT documenté
+' Sources : README.md, docker-compose.yml, backend/.env.example,
+'           frontend/.env.example, SPEC.md §1
+' ATTENTION : environnement de dev local uniquement.
+' Aucun déploiement de production n'est réalisé (SPEC §0 l'exclut).
+
+title Diagramme de déploiement - ColocDZ (environnement de développement)
+
+node "Machine de développement" {
+  node "Navigateur web" as browser {
+    artifact "SPA React (build Vite / dev :5173)" as spa
+  }
+  node "Processus backend" {
+    artifact "uvicorn app.main:app\nFastAPI :8000" as api
+    artifact "Python 3.12 venv\n(backend/.venv)" as venv
+  }
+  node "Docker Engine" {
+    node "Conteneur db\npostgres:16-alpine" as pg {
+      artifact "PostgreSQL 16" as db
+      artifact "Volumes: colocdz_pgdata" as vol
+    }
+  }
+}
+
+node "Internet" {
+  node "Service externe" {
+    artifact "Frankfurter API v2\napi.frankfurter.dev/v2" as fx
+  }
+}
+
+browser --> api : HTTP JSON :8000\nAuthorization: Bearer JWT
+api --> db : TCP 127.0.0.1:5433\npostgresql+psycopg://.../colocdz
+api --> fx : HTTPS GET /rate/{BASE}/DZD?date=...\ntimeout 5s (FX_TIMEOUT_SECONDS)
+
+note bottom of api
+  Lancement : uvicorn app.main:app --reload
+  Config : backend/.env (DATABASE_URL, JWT_SECRET sans défaut,
+  CORS_ORIGINS=http://localhost:5173, FRANKFURTER_BASE_URL,
+  FX_PROVIDERS, FX_TIMEOUT_SECONDS).
+end note
+
+note bottom of db
+  docker compose up -d --wait db
+  Healthcheck crée les bases colocdz et colocdz_test.
+  Port exposé sur 127.0.0.1:5433 uniquement (5432 souvent pris).
+end note
+
+note bottom of fx
+  Client : app/clients/frankfurter.py (httpx, parse_float=Decimal).
+  Cache local : table exchange_rates (base,DZD,date) —
+  un taux n'est demandé qu'une fois par date.
+  Indisponible -> 503, jamais de taux deviné.
+end note
+
+note bottom of browser
+  VITE_API_URL=http://localhost:8000 (frontend/.env).
+  Langue UI : français. Aucun backend de production.
+end note
+
+note as N_scope
+  PÉRIMÈTRE : développement local uniquement.
+  SPEC §0 exclut le déploiement : pas de conteneur app,
+  pas de reverse proxy, pas de TLS, pas de production.
+end note
+N_scope .. api
+
+@enduml
