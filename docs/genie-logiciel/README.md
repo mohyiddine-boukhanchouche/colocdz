@@ -22,6 +22,7 @@ module universitaire de Génie Logiciel. Elle s'appuie sur :
 | `FINAL_REVIEW.md` | Audit final : vérifications, incohérences corrigées, traçabilité, verdict |
 | `PRESENTATION.md` | Supports de soutenance : synthèse, diagrammes, choix, limites |
 | `QUESTIONS_EXAMEN.md` | 30 questions d'examen probables avec réponses argumentées |
+| `ACADEMIC_AUDIT.md` | Audit final vs les 8 cours : couverture, écarts, verdict |
 | `uml/` | 20 diagrammes PlantUML (sources + SVG) et leur documentation |
 
 ## Conventions de lecture
