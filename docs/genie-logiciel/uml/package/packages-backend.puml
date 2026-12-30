@@ -76,7 +76,8 @@ package "backend.app" {
   services ..> models : <<use>>
   repositories ..> models : <<use>>
   schemas ..> domain : <<use>>
-  clients ..> core : <<use>>
+  ' clients/frankfurter.py n'importe AUCUN package app.* : le client
+  ' est volontairement découplé (config injectée par api/deps.py).
   tests ..> api : <<use>>
   tests ..> services : <<use>>
   tests ..> domain : <<use>>

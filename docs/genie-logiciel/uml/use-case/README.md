@@ -24,10 +24,13 @@ de ColocDZ, avec les relations `<<include>>` et `<<extend>>` justifiées.
 
 - `<<include>>` : `S'authentifier (Bearer JWT)` inclus par tous les UC
   protégés — justifié par `api/deps.py::get_current_user` appliqué sur
-  chaque route ; `Consulter les suggestions` inclut `Consulter les soldes`
-  (les suggestions dérivent des soldes via `compute_balances`).
-- `<<extend>>` : indisponibilité FX → 503 étend « Créer une dépense » et
-  « Consulter un taux » ; validation 422/404 documentées en notes.
+  chaque route.
+- `<<extend>>` : l'appel à Frankfurter (acteur secondaire) est un
+  `extend` optionnel de « Créer une dépense » et « Consulter un taux »
+  (uniquement si devise ≠ DZD et cache absent). Les erreurs HTTP
+  (422/404/503) sont des **alternatives** des UC, documentées en notes —
+  pas des cas d'utilisation (corrigé lors de l'audit final : auto-extend
+  et include soldes→suggestions supprimés).
 
 ## Références fichiers
 

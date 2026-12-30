@@ -19,8 +19,11 @@ Flèches `<<use>>` = dépendances réelles observées dans les imports :
 
 - `api → services, core` ; `services → repositories, domain, clients,
   core, schemas, models` ; `repositories → models` ;
-  `schemas → domain` (validation montants) ; `clients → core` ;
+  `schemas → domain` (validation montants) ;
   `tests → api, services, domain, models`.
+- **`clients` n'a aucune dépendance vers `app.*`** : `frankfurter.py`
+  n'importe que stdlib + httpx (config injectée par `api/deps.py`) —
+  corrigé lors de l'audit final (flèche `clients → core` erronée).
 - **`domain` = feuille pure** : aucune dépendance sortante (ni
   FastAPI, ni SQLAlchemy, ni httpx, ni réseau) — vérifié par audit.
 - `balance_service` = adaptateur DB → records domaine (service →

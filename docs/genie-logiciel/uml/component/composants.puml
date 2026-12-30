@@ -40,8 +40,8 @@ interface "config / engine / JWT / dates" as CFG
 ' --- Fournies / requises ---
 SPA ..> REST : requiert (prévu)
 API ..> REST : fournit
+API ..> USR : fournit ' get_current_user (api/deps.py) : Bearer -> auth_service -> User
 API ..> DBI : requiert
-API ..> USR : requiert
 API ..> FXI : requiert (create_expense, rates)
 API ..> MOP : requiert
 SVC ..> MOP : fournit
@@ -54,8 +54,8 @@ REP ..> PGI : requiert
 DOM ..> DMP : fournit
 FXC ..> HTTPI : requiert
 CORE ..> DBI : fournit
-CORE ..> USR : fournit
-CORE ..> CFG : fournit
+CORE ..> CFG : fournit ' config, engine, JWT, dates
+' deps.py (dans API) utilise auth_service (SVC) + security (CORE) pour USR
 PGI ..> PG : TCP 127.0.0.1:5433
 HTTPI ..> FXAPI : HTTPS /rate/{B}/DZD
 

@@ -56,6 +56,28 @@ schemas, clients, core, alembic), `frontend/src/App.jsx`,
    transitions SPEC §5 ; aucune transition inventée ; soldes = DZD
    seuls ; COMPLETED seuls dans les soldes.
 
+## Corrections de l'audit final (mission 4)
+
+Relecture indépendante des sources (`backend/app/**`) a détecté et corrigé :
+
+1. `package/packages-backend.puml` : flèche `clients → core` **erronée**
+   (`frankfurter.py` n'importe aucun package `app.*`) → remplacée par un
+   commentaire ; README du dossier mis à jour.
+2. `component/composants.puml` : `CORE` ne fournit pas « utilisateur
+   courant JWT » — `get_current_user` vit dans `api/deps.py` (composant API,
+   adossé à `auth_service` + `core/security`) → `API` fournit désormais
+   l'interface USR ; `CORE` fournit DBI et CFG.
+3. `use-case/dcu-systeme.puml` : auto-`<<extend>>` de `uc_rate` et
+   `<<include>>` « suggestions → soldes » supprimés (modélisation
+   invalide / injustifiée) ; remplacés par `<<extend>>` vers Frankfurter
+   et des notes documentant les alternatives d'erreur.
+4. `class/class-analysis.puml` : cardinalité `Utilisateur → Adhesion`
+   corrigée `1..*` → `0..*` (un utilisateur peut n'avoir aucun groupe).
+5. `sequence/05` : note « commit uniquement si taux inséré » corrigée —
+   `get_rate_for_api` commit systématiquement (no-op sur cache hit).
+
+SVG régénérés après correction ; aucune régression de rendu.
+
 ## Écarts et limites connus
 
 - **Frontend** : aucune page n'existe ; les interfaces SPA sont

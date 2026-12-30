@@ -90,7 +90,7 @@ Utilisateur "1" -- "0..*" Depense : a enregistré (created_by)
 Utilisateur "1" -- "0..*" PartDepense : participe à
 
 Groupe "1" *-- "1..*" Adhesion : contient
-Utilisateur "1" -- "1..*" Adhesion : possède
+Utilisateur "1" -- "0..*" Adhesion : possède
 
 Groupe "1" *-- "1..*" Depense : regroupe
 Depense "1" *-- "1..*" PartDepense : se compose de

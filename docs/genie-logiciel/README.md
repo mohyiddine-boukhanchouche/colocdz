@@ -19,6 +19,10 @@ module universitaire de Génie Logiciel. Elle s'appuie sur :
 | `05-analyse-metier.md` | Domaine métier : entités, relations, règles de calcul |
 | `06-architecture-logicielle.md` | Architecture implémentée, couches, communications, sécurité |
 | `07-tests-validation.md` | Stratégie de test, catégories, scénarios de validation |
+| `FINAL_REVIEW.md` | Audit final : vérifications, incohérences corrigées, traçabilité, verdict |
+| `PRESENTATION.md` | Supports de soutenance : synthèse, diagrammes, choix, limites |
+| `QUESTIONS_EXAMEN.md` | 30 questions d'examen probables avec réponses argumentées |
+| `uml/` | 20 diagrammes PlantUML (sources + SVG) et leur documentation |
 
 ## Conventions de lecture
 

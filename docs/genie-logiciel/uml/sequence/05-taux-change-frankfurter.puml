@@ -57,7 +57,7 @@ else base != DZD
       CS --> R : RateQuote
     end
   end
-  CS -> DB : commit()  ' uniquement si un taux a été inséré
+  CS -> DB : commit()  ' get_rate_for_api commit après résolution (no-op si rien inséré)
   CS --> R : CurrencyRateRead {date, base, quote, rate, rate_date, source_date}
 end
 R --> Membre : 200
